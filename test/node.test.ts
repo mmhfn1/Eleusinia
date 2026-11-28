@@ -1951,7 +1951,8 @@ test('two strict friends link through the hosted relay, which carries video and 
   await befriendUnlinked(a, b)
   await until(() => linked(a, b))
   // a friend's relay carries voice only: a link through o would leave their calls without video
-  expect(a.node.state().hostedRelayed).toContain(b.key)
+  // the dialed side learns the hop from the dialer's `relayed` message, just after the link opens
+  await until(() => a.node.state().hostedRelayed.includes(b.key))
   expect(a.node.state().relayed).not.toContain(b.key)
 }, 180000)
 
