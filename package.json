@@ -14,6 +14,7 @@
     "smoke": "electron-vite build && node test/smoke.mjs .",
     "inbox": "electron-vite build && electron . --inbox",
     "logs": "electron . --inbox --pull",
+    "logs:server": "node scripts/pull-server.mjs",
     "relay:build": "esbuild src/relay/main.ts --bundle --platform=node --target=node22 --format=cjs --external:hyperdht --external:blind-relay --outfile=deploy/relay/relay.cjs",
     "forwarder:build": "esbuild src/forwarder/main.ts --bundle --platform=node --target=node22 --format=cjs --external:hyperdht --external:blind-relay --external:werift --outfile=deploy/relay/forwarder.cjs",
     "relay": "npm run relay:build && node deploy/relay/relay.cjs",

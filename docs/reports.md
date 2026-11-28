@@ -69,8 +69,18 @@ npm run logs
 
 asks every tester; `npm run logs -- kestrel#2741 a1b2c3` asks only those friend IDs or Unique Keys (the last 6
 characters of a key, as Settings shows). Run it on the inbox machine after `npm run inbox` has built the app; while the
-inbox runs, the command is handed to it, otherwise it starts the inbox itself. With the inbox on the server, run
-`node inbox.cjs --data /var/lib/eleusinia/inbox --pull all` there instead (part E of `docs/oracle-setup.md`).
+inbox runs, the command is handed to it, otherwise it starts the inbox itself. With the inbox on the server, make the
+pull there, from this computer:
+
+```powershell
+$env:ELEUSINIA_INBOX_SSH = "ubuntu@<server ip>"; $env:ELEUSINIA_INBOX_SSH_KEY = "$env:USERPROFILE\.ssh\oracle.key"
+npm run logs:server -- all
+```
+
+It asks the server's inbox over SSH (`scripts/pull-server.mjs`, the same as running
+`node inbox.cjs --data /var/lib/eleusinia/inbox --pull all` there, part E of `docs/oracle-setup.md`), prints each
+answer as it arrives, and after 10 minutes (`--wait <minutes>`, 0 to only ask) copies the answers to
+`%APPDATA%\Eleusinia Inbox\from-server`. `--copy <pull>` copies an earlier pull's answers so far, asking nothing.
 
 The inbox publishes the request as a record signed by its own key, which the DHT checks, so nobody else can make one.
 The record holds the day's pulls, newest first (as many as fit in 1000 bytes), so a pull made right after another

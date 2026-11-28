@@ -553,11 +553,18 @@ function slotsOf(pc: RTCPeerConnection) {
   return { voice: audio[0], screen: video[0], camera: video[1], sound: audio[1] }
 }
 
-async function setEncoding(sender: RTCRtpSender, e: object) {
-  const p = sender.getParameters()
-  if (!p.encodings?.length) return // not negotiated yet; applied again once connected
-  Object.assign(p.encodings[0], e)
-  await sender.setParameters(p).catch(() => {})
+// One change at a time per sender: setParameters turns down parameters read before another change landed, so two
+// overlapping changes (a viewer's want, a quality switch, a reconnect) would lose one without a word.
+const changing = new WeakMap<RTCRtpSender, Promise<void>>()
+function setEncoding(sender: RTCRtpSender, e: object) {
+  const next = (changing.get(sender) ?? Promise.resolve()).then(async () => {
+    const p = sender.getParameters()
+    if (!p.encodings?.length) return // not negotiated yet; applied again once connected
+    Object.assign(p.encodings[0], e)
+    await sender.setParameters(p).catch(() => {})
+  })
+  changing.set(sender, next)
+  return next
 }
 
 // Voice goes first when the link is short of room: video gives way (priority on each sender), so a busy or long
@@ -1140,6 +1147,9 @@ async function sampleLink(k: Key, pc: RTCPeerConnection): Promise<{ s: Sample | 
   let rtcp: any
   let direct = 0 // direct candidate pairs that answered, to tell a blocked network from a route not yet switched
   let heard = { lost: 0, got: 0 } // their voice to us: packets lost and received so far
+  // What our voice to them goes as: audio/red when it carries spare copies. From the negotiated parameters, not the
+  // stats, which name the codec inside RED (Opus) either way; measured: 150 bytes a packet with RED, 80 without
+  const codec: string | undefined = slotsOf(pc).voice?.sender.getParameters().codecs?.[0]?.mimeType
   const type = (id: string) => stats.get(id)?.candidateType
   stats.forEach((r) => {
     if (r.type === 'candidate-pair' && r.state === 'succeeded' && type(r.remoteCandidateId) !== 'relay') direct++
@@ -1160,17 +1170,20 @@ async function sampleLink(k: Key, pc: RTCPeerConnection): Promise<{ s: Sample | 
   const dLost = now.lost - (was?.lost ?? 0)
   const dGot = now.got - (was?.got ?? 0)
   if (s && dGot >= 0 && dLost >= 0 && dLost + dGot > 0) (s as Sample).inLoss = dLost / (dLost + dGot)
-  const route = pair ? { relayed: type(pair.remoteCandidateId) === 'relay', local: type(pair.localCandidateId), remote: type(pair.remoteCandidateId), direct } : null
+  const spare = codec ? codec.toLowerCase() === 'audio/red' : undefined
+  const route = pair ? { relayed: type(pair.remoteCandidateId) === 'relay', local: type(pair.localCandidateId), remote: type(pair.remoteCandidateId), direct, spare } : null
   return { s: s ?? (pair?.currentRoundTripTime !== undefined ? { rtt: pair.currentRoundTripTime * 1000 } : null), fresh: fresh !== null && fresh >= 0 ? fresh : null, route }
 }
-type Route = { relayed: boolean; local?: string; remote?: string; direct: number }
+type Route = { relayed: boolean; local?: string; remote?: string; direct: number; spare?: boolean }
 
 // Logs a link's route when it is new or changes: through the chat link (which a closing chat link takes down with it)
 // or direct, and with which kinds of address, so a report shows whether direct routes were blocked or just not used.
 function noteRoute(k: Key, p: Peer, r: Route) {
   if (p.relayed === r.relayed) return
   p.relayed = r.relayed
-  log(r.relayed ? `connection to ${who(k)} goes through the chat link (${r.direct ? `${r.direct} direct routes answered too` : 'no direct route answered'})` : `connection to ${who(k)} goes direct (${r.local} to ${r.remote})`)
+  // and whether our voice carries spare copies (useSlots), which a report could not tell before
+  const voice = r.spare === undefined ? '' : r.spare ? ', voice with spare copies' : ', voice without spare copies'
+  log(`${r.relayed ? `connection to ${who(k)} goes through the chat link (${r.direct ? `${r.direct} direct routes answered too` : 'no direct route answered'})` : `connection to ${who(k)} goes direct (${r.local} to ${r.remote})`}${voice}`)
 }
 
 // Whether their voice still arrives (for the watchdog), and how much the player keeps in hand for it (jitterTarget).
