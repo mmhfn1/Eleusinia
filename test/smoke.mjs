@@ -185,6 +185,16 @@ const received = (slot, field = 'packetsReceived') => `(async () => {
   return n
 })()`
 
+// What our screen slot has sent, the sender's side of received('screen'): told apart from what is still on its way
+const sentScreen = `(async () => {
+  const pc = window.__pcs.find((p) => p.connectionState === 'connected')
+  const t = (pc?.getTransceivers() ?? []).filter((x) => x.receiver.track.kind === 'video')[0]
+  let n = 0
+  let frames = 0
+  if (t) (await t.sender.getStats()).forEach((r) => r.type === 'outbound-rtp' && ((n = r.packetsSent ?? 0), (frames = r.framesEncoded ?? 0)))
+  return { n, frames }
+})()`
+
 // Picks one of the test's own windows in the open share picker's visible tab, matched by exact title. Never falls
 // back to anything else on the machine: if it is not offered, the run fails and says what was.
 async function pickOwn(p, title) {
@@ -1225,8 +1235,15 @@ try {
   await b.ev(`[...document.querySelectorAll('.stage button')].find((x) => x.textContent === 'Leave stream').click()`)
   await until('B leaves the stream: Join stream again, no video playing', () => b.ev(`!!document.querySelector('.stage .screen.invite.big') && !document.querySelector('.stage .screen video')`), 5)
   const left = await b.ev(received('screen'))
+  const sentLeft = await a.ev(sentScreen)
   await sleep(3000)
-  if ((await b.ev(received('screen'))) > left + 30) throw new Error('A kept sending its screen after B left the stream')
+  const later = await b.ev(received('screen'))
+  const sentLater = await a.ev(sentScreen)
+  const outgoing = sentLater.n - sentLeft.n
+  const frames = sentLater.frames - sentLeft.frames // padding to probe the link has no frames
+  // A sending is the bug; B still receiving what was sent before (a backlog on a lossy chat link) is not
+  if (later > left + 30 && frames > 3) throw new Error(`A kept sending its screen after B left the stream (${frames} frames, ${outgoing} packets sent, ${later - left} received in 3 s)`)
+  if (later > left + 30) console.log(`      B still received ${later - left} screen packets after it left; A sent ${outgoing} packets and ${frames} frames`)
   console.log('ok   after leaving, the stream no longer reaches B')
   await until('A heard its viewer leave the stream', async () => (await viewerLeaves()) > leavesBefore, 5)
   await a.ev(`[...document.querySelectorAll('.stage button')].find((x) => x.textContent === 'Stop sharing').click()`)
@@ -1297,6 +1314,9 @@ try {
   // and the reports say so, from the route in use rather than the first one that answered
   await until(`A's diagnostics log the route as ${forced ? 'through the chat link' : 'direct'}`, () =>
     a.ev(`api.diagnostics().then((d) => d.events.some((e) => e.text.includes(${forced ? "'goes through the chat link'" : "'goes direct ('"})))`), 10)
+  // Spare voice copies (RED, call.ts useSlots) are negotiated on both, and only a friend's relay leaves them out
+  await until("A's voice to Bob carries spare copies, and her log says so", () =>
+    a.ev(`api.diagnostics().then((d) => d.events.some((e) => /goes (direct|through the chat link).*, voice with spare copies/.test(e.text)))`), 10)
   const annKey = await a.ev(`api.call('state').then((s) => s.me)`)
   if (!forced) {
     // A chat link that closes mid-call, as in a network blip, leaves the call alone while its own connection still works:
@@ -1823,6 +1843,17 @@ try {
   if ((await restarts(a)) || (await restartsBC()) > seenRestarts) throw new Error('a normal join was taken for a restart and its connection dropped')
   console.log('ok   the normal join was not taken for a restart')
   console.log(`      heard both ${Date.now() - t} ms after clicking join;`, (await diagLines(a, 'joined:')).join(', '))
+  // Our own connection losing packets on every link (quality.ts ownLoss): said with a simulated loss on relayed call
+  // packets (ELEUSINIA_NO_DIRECT=1 ELEUSINIA_TEST_NET=loss=…), never on a clean line
+  const ownLossLine = () => a.ev(`api.diagnostics().then((d) => d.events.some((e) => e.text.startsWith('our own connection loses packets')))`)
+  if (process.env.ELEUSINIA_NO_DIRECT === '1' && /loss=0\.0[3-9]/.test(process.env.ELEUSINIA_TEST_NET ?? '')) {
+    await until("with every link losing Ann's packets both ways, her log says it is her own connection", ownLossLine, 20)
+    console.log('      ', (await diagLines(a, 'our own connection')).join(', '))
+  } else {
+    await new Promise((r) => setTimeout(r, 12000)) // a full sample window in a three-way call
+    if (await ownLossLine()) throw new Error('a clean line was taken for our own connection losing packets')
+    console.log('ok   a clean line is never taken for our own connection losing packets')
+  }
   // Bob and Cy still hold connections to Ann's old copy that look alive; her new copy's join replaces them at once
   // A window that reloaded since it was launched (the crash step) has lost the connection counter: put it back
   const track = `window.__pcs || (() => { window.__pcs = []; const P = RTCPeerConnection; window.RTCPeerConnection = class extends P { constructor(...a) { super(...a); window.__pcs.push(this) } } })(), window.__pcs.length`
