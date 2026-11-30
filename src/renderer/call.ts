@@ -29,6 +29,8 @@ import {
   cleanPreview,
   cameraSource,
   encodingFor,
+  HOSTED_CAMERA_KBPS,
+  HOSTED_SCREEN_KBPS,
   streamKbps,
   streamSummary,
   widthFor,
@@ -872,10 +874,11 @@ async function applyLevel(k: Key) {
   if (!p) return
   const s = slotsOf(p.pc)
   const direct = forwarded(k) ? 'off' : want('screen', k) // served through a forwarder: no direct copy
-  if (screen && s.screen) await setEncoding(s.screen.sender, encodingFor(direct, screen.q, streamKbps(screen.src, screen.q)))
+  const cap = (kbps: number, max: number) => (state?.hostedRelayed?.includes(k) ? Math.min(kbps, max) : kbps)
+  if (screen && s.screen) await setEncoding(s.screen.sender, encodingFor(direct, screen.q, cap(streamKbps(screen.src, screen.q), HOSTED_SCREEN_KBPS)))
   // The sound goes to everyone who joined, even with their window minimised or the video hidden ('audio')
   if (screen?.sound && s.sound) await setEncoding(s.sound.sender, { active: direct !== 'off', maxBitrate: SOUND_KBPS * 1000 })
-  if (camera && s.camera) await setEncoding(s.camera.sender, encodingFor(want('camera', k), camera.q, streamKbps(camera.src, camera.q)))
+  if (camera && s.camera) await setEncoding(s.camera.sender, encodingFor(want('camera', k), camera.q, cap(streamKbps(camera.src, camera.q), HOSTED_CAMERA_KBPS)))
   for (const t of [s.screen, s.camera]) if (t) await setEncoding(t.sender, LOW)
 }
 
@@ -1706,6 +1709,7 @@ export function onState(next: State) {
   // Disable video: what we showed of them goes off at once (the Stage then leaves them out)
   for (const k of next.settings.noVideo ?? []) if (!prev.settings.noVideo?.includes(k)) (show(k, 'screen', 'off'), show(k, 'camera', 'off'), watched === k && (watched = null))
   for (const k of new Set([...prev.relayed, ...next.relayed])) if (prev.relayed.includes(k) !== next.relayed.includes(k)) applyLevel(k)
+  for (const k of new Set([...prev.hostedRelayed, ...next.hostedRelayed])) if (prev.hostedRelayed.includes(k) !== next.hostedRelayed.includes(k)) applyLevel(k)
   applyDeafen()
   if (a.mic !== b.mic || a.out !== b.out || a.micLabel !== b.micLabel || a.outLabel !== b.outLabel) followDevices()
   if (stream && (a.noiseSuppression !== false) !== (b.noiseSuppression !== false)) useMic(micId) // reopened with the other filter

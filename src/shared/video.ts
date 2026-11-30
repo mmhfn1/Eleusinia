@@ -49,6 +49,12 @@ export function encodingFor(level: Level, q: Quality, kbps: number) {
   return { active: true, scaleResolutionDownBy: 1, maxBitrate: kbps * 1000, maxFramerate: q.fps }
 }
 
+// What one viewer reached through a hosted relay is sent at most, so screen, camera, voice and resends stay inside the
+// relay's budget (network.ts HOSTED_LIMITS, about 13 Mbit/s a direction), which cuts a pair that goes over. 1080p60 with
+// motion needs about 10 Mbit/s (streamKbps).
+export const HOSTED_SCREEN_KBPS = 10000
+export const HOSTED_CAMERA_KBPS = 1500
+
 // A shared screen's sound (games, video, music): Opus at a rate where music holds up.
 export const SOUND_KBPS = 128
 

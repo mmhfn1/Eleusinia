@@ -47,12 +47,14 @@ export type RelayLimits = { pairs: number; perContact: number; perIp?: number; b
 // perIp is the whole budget, so a user's relay behaves as before; it only accepts contacts anyway.
 export const RELAY_LIMITS: RelayLimits = { pairs: 8, perContact: 4, perIp: 16, bytesPerSec: 24 * 1024 }
 // The project's hosted relays (src/relay/main.ts) accept anyone, and keys cost nothing, so the address cap matters
-// there. 400 KB/s a direction carries a 720p screen share plus voice (design/plan-public-relay.md, Addition).
+// there. 1600 KB/s a direction (about 13 Mbit/s) carries a 1080p60 screen share, which senders cap at
+// HOSTED_SCREEN_KBPS through a hosted relay (shared/video.ts), with a camera, voice and resends; the cut below then
+// only meets a sender that ignores the cap. Was 400 KB/s, which cut 1080p60 shares (tester logs, 28 Nov).
 // 16 per contact: someone behind a strict router links with every contact through it, and both sides dialling at once
 // briefly takes two; at 4 the rest were turned away (relay log, 27 Nov: links dropped while it refused 3 a minute).
 // perIp leaves room for two such people behind one address (a household, a carrier's shared address).
 // shortcut: no separate cap on pairs carrying video yet (40 in the plan), add it with the video phase.
-export const HOSTED_LIMITS: RelayLimits = { pairs: 400, perContact: 16, perIp: 32, bytesPerSec: 400 * 1024 }
+export const HOSTED_LIMITS: RelayLimits = { pairs: 400, perContact: 16, perIp: 32, bytesPerSec: 1600 * 1024 }
 
 // The key our blind relay listens on: separate from the identity, so relay connections never look like a peer link.
 export const relayKeyPair = (secretKey: Buffer): KeyPair =>
