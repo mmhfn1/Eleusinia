@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { StringDecoder } from 'node:string_decoder'
 import BlindRelay from 'blind-relay'
 import DHT from 'hyperdht'
+import { PIECE_MAX, fitsPieces, joiner, splitter } from '../shared/pieces'
 import type { Key, Wire } from '../shared/protocol'
 
 const MAX_LINE = 1 << 20
@@ -166,6 +167,7 @@ export function createNet(keyPair: KeyPair, on: Handlers, dhtOpts?: object, allo
   // Our identity is the default key, so hyperdht's own dials to a relay show who we are and the relay can check.
   const dht = new DHT({ ...dhtOpts, ...(strict && STRICT.dht), keyPair })
   const links = new Map<Key, { sock: any; initiator: Key; at: number }>()
+  const split = splitter() // one numbering for every link: piece ids only need to differ among recent packets
   const dialing = new Set<string>()
 
   function adopt(sock: any, initiator: Key, via?: Key) {
@@ -201,7 +203,12 @@ export function createNet(keyPair: KeyPair, on: Handlers, dhtOpts?: object, allo
         if (w && typeof w === 'object' && links.get(key)?.sock === sock) on.msg(key, w)
       }
     })
-    sock.on('message', (b: Buffer) => links.get(key)?.sock === sock && on.packet?.(key, b))
+    const join = joiner()
+    sock.on('message', (b: Buffer) => {
+      if (links.get(key)?.sock !== sock) return
+      const p = join(b)
+      if (p) on.packet?.(key, p)
+    })
     sock.on('close', () => {
       if (links.get(key)?.sock !== sock) return
       links.delete(key)
@@ -342,12 +349,14 @@ export function createNet(keyPair: KeyPair, on: Handlers, dhtOpts?: object, allo
         return null
       }
     },
-    // A call packet: sent as an unreliable datagram when it fits, so a lost one is never waited for.
-    // Larger ones (DTLS handshake) go over the reliable stream instead.
-    packet(key: Key, b: Buffer) {
+    // A call packet: sent as an unreliable datagram, so a lost one is never waited for. A larger one goes in pieces to
+    // a peer that rebuilds them (hello.pieces, shared/pieces.ts), else over the reliable stream, where a loss holds up
+    // everything behind it.
+    packet(key: Key, b: Buffer, pieces = false) {
       const sock = links.get(key)?.sock
       if (!sock) return
-      if (b.byteLength <= 1000) sock.trySend(b)
+      if (b.byteLength <= PIECE_MAX) sock.trySend(b)
+      else if (pieces && fitsPieces(b.byteLength)) for (const p of split(b)) sock.trySend(p)
       else sock.write(JSON.stringify({ t: 'pkt', d: b.toString('base64') }) + '\n')
     },
     // Round trip in ms to a few DHT nodes, the fastest counting: how this connection does with nobody else to measure.
