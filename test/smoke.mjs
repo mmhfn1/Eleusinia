@@ -1935,7 +1935,7 @@ try {
   for (const p of [a, b, c]) await p.ev(press('Disconnect'))
   }
   // The audit's extra stops: every Settings section, and the main screens again in Ivory (data-theme, as theme.ts sets it)
-  if (auditDir && !forwardMode && !relayedMode) {
+  if (auditDir && !forwardMode && !relayedMode && !streamMode) {
     console.log('--- Audit: Settings section by section, and the main screens in Ivory')
     const openSettings = () => a.ev(`document.querySelector('.user-bar button[title="Settings"]').click()`)
     const walk = async (theme) => {
@@ -1963,7 +1963,7 @@ try {
     await a.shot('card-own-ivory')
     await a.ev(`[...document.querySelectorAll('dialog[open] button')].find(x => x.textContent === 'Close')?.click()`)
   }
-  if (!forwardMode && !relayedMode) {
+  if (!forwardMode && !relayedMode && !streamMode) {
     console.log('--- The look at a small window, at 125 % and 150 %, with reduced motion and from the keyboard')
     // A window's CSS size at each: 900x600, and 1280x800 at 125 % and 150 % (Windows scaling or Ctrl +)
     for (const [w, h, scale, label] of [[900, 600, 1, '900x600'], [1024, 640, 1.25, '125'], [853, 533, 1.5, '150']]) {

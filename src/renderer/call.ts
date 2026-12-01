@@ -419,6 +419,13 @@ export const watch = (k: Key | null) => ((watched = k), notify())
 export const noVideo = (k: Key) => !!state.settings.noVideo?.includes(k)
 let starved = 0 // samples in a row where our stream to someone was held back by their or our bandwidth
 let cpuBound = 0 // ... or by our computer not encoding fast enough
+// Screens go out in H.264 High where a graphics card encodes it (NVENC, Quick Sync, AMF, VideoToolbox): software VP9
+// and VP8 fall short of 1080p60 (design: streaming fix, step 4). Chromium offers High profile only with a hardware
+// encoder behind it, and checkLimits reads back the encoder that runs: a software one turns this off for the session.
+let hwShare: 'try' | 'off' = 'try'
+const HARDWARE = /external|accelerator|mediafoundation|videotoolbox|vaapi|nvenc/i
+const isHigh = (c: { mimeType: string; sdpFmtpLine?: string }) =>
+  /^video\/h264$/i.test(c.mimeType) && /profile-level-id=(64|4d)/i.test(c.sdpFmtpLine ?? '') && /packetization-mode=1/.test(c.sdpFmtpLine ?? '')
 let upload: { kbps: number | null; at: number } | null = null
 let notify = () => {}
 export const onChange = (fn: () => void) => void (notify = fn)
@@ -558,12 +565,18 @@ function slotsOf(pc: RTCPeerConnection) {
 // One change at a time per sender: setParameters turns down parameters read before another change landed, so two
 // overlapping changes (a viewer's want, a quality switch, a reconnect) would lose one without a word.
 const changing = new WeakMap<RTCRtpSender, Promise<void>>()
-function setEncoding(sender: RTCRtpSender, e: object) {
+// hw: a screen sender's codec, H.264 High in hardware while hwShare allows it, else the connection's default
+function setEncoding(sender: RTCRtpSender, e: object, hw?: boolean) {
   const next = (changing.get(sender) ?? Promise.resolve()).then(async () => {
     const p = sender.getParameters()
     if (!p.encodings?.length) return // not negotiated yet; applied again once connected
     Object.assign(p.encodings[0], e)
-    await sender.setParameters(p).catch(() => {})
+    const enc = p.encodings[0] as RTCRtpEncodingParameters & { codec?: object }
+    const high = hw === undefined ? undefined : hw && hwShare === 'try' ? p.codecs.find(isHigh) : null
+    if (high) enc.codec = { mimeType: high.mimeType, clockRate: high.clockRate, sdpFmtpLine: high.sdpFmtpLine }
+    else if (high === null) delete enc.codec
+    // A Chromium without per-sender codecs refuses the whole change: the bitrate still has to apply
+    await sender.setParameters(p).catch(() => (delete enc.codec, sender.setParameters(p))).catch(() => {})
   })
   changing.set(sender, next)
   return next
@@ -875,7 +888,7 @@ async function applyLevel(k: Key) {
   const s = slotsOf(p.pc)
   const direct = forwarded(k) ? 'off' : want('screen', k) // served through a forwarder: no direct copy
   const cap = (kbps: number, max: number) => (state?.hostedRelayed?.includes(k) ? Math.min(kbps, max) : kbps)
-  if (screen && s.screen) await setEncoding(s.screen.sender, encodingFor(direct, screen.q, cap(streamKbps(screen.src, screen.q), HOSTED_SCREEN_KBPS)))
+  if (screen && s.screen) await setEncoding(s.screen.sender, encodingFor(direct, screen.q, cap(streamKbps(screen.src, screen.q), HOSTED_SCREEN_KBPS)), true)
   // The sound goes to everyone who joined, even with their window minimised or the video hidden ('audio')
   if (screen?.sound && s.sound) await setEncoding(s.sound.sender, { active: direct !== 'off', maxBitrate: SOUND_KBPS * 1000 })
   if (camera && s.camera) await setEncoding(s.camera.sender, encodingFor(want('camera', k), camera.q, cap(streamKbps(camera.src, camera.q), HOSTED_CAMERA_KBPS)))
@@ -1122,8 +1135,15 @@ async function checkLimits() {
     for (const [slot] of outs) {
       const t = slotsOf(p.pc)[slot]
       if (!t || want(slot, k) !== 'full') continue
-      ;(await t.sender.getStats()).forEach((r: any) => {
+      const stats = await t.sender.getStats()
+      stats.forEach((r: any) => {
         if (r.type !== 'outbound-rtp') return
+        const codec = stats.get(r.codecId)?.mimeType
+        if (slot === 'screen' && hwShare === 'try' && /h264/i.test(codec ?? '') && r.encoderImplementation && !HARDWARE.test(r.encoderImplementation)) {
+          hwShare = 'off'
+          log(`screen: H.264 is encoded in software here (${r.encoderImplementation}), back to the default codec`)
+          for (const k of peers.keys()) applyLevel(k)
+        }
         bandwidth ||= r.qualityLimitationReason === 'bandwidth'
         cpu ||= r.qualityLimitationReason === 'cpu'
         sent[slot].push({ reason: r.qualityLimitationReason ?? 'none', fps: r.framesPerSecond ?? 0, height: r.frameHeight ?? 0 })
