@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest'
 import { lightOpus } from '../src/shared/callstate'
 import { clampOffset, cropRect } from '../src/shared/crop'
-import { OWN_LOSS, WINDOW, grade, handsFree, jitterTarget, ownLoss, ownLossWords, patched, pingSummary, remember, rememberPing, trouble, videoHold, worst } from '../src/shared/quality'
+import { HOLD_CALM, OWN_LOSS, WINDOW, grade, handsFree, jitterTarget, lossy, ownLoss, ownLossWords, patched, pingSummary, remember, rememberPing, trouble, videoHold, worst } from '../src/shared/quality'
 
 const many = (n: number, s: object) => Array.from({ length: n }, () => ({ rtt: 40, ...s }))
 
@@ -97,14 +97,18 @@ test('ping readings older than a minute are forgotten', () => {
   expect(l.map((p) => p.ms)).toEqual([20, 30])
 })
 
-test('video waits for resent pieces only on long lossy links', () => {
-  expect(videoHold([])).toBe(null)
-  expect(videoHold(many(5, { rtt: 340 }))).toBe(null) // long but clean
-  expect(videoHold(many(5, { rtt: 30, loss: 0.05 }))).toBe(null) // short: resends arrive in time anyway
-  expect(videoHold([...many(4, { rtt: 340 }), { rtt: 340, loss: 0.03 }])).toBe(450)
-  expect(videoHold(many(5, { rtt: 900, loss: 0.03 }))).toBe(500)
-  expect(videoHold(many(5, { rtt: 320, loss: 0.03 }), 450)).toBe(450) // 400 is not a clear step down
-  expect(videoHold(many(5, { rtt: 290 }), 450)).toBe(null) // clean again: let go
+test('video waits for resent pieces only on long lossy links, a screen for two resends', () => {
+  expect(videoHold([], null, 0)).toBe(null)
+  expect(videoHold(many(5, { rtt: 340 }))).toBe(null) // long but never lost anything
+  expect(videoHold(many(5, { rtt: 30 }), null, 0)).toBe(null) // short: resends arrive in time anyway
+  expect(videoHold(many(5, { rtt: 340 }), null, 0)).toBe(450)
+  expect(videoHold(many(5, { rtt: 900 }), null, 0)).toBe(500)
+  expect(videoHold(many(5, { rtt: 300 }), null, 0, true)).toBe(700)
+  expect(videoHold(many(5, { rtt: 900 }), null, 0, true)).toBe(800)
+  expect(videoHold(many(5, { rtt: 320 }), 450, 0)).toBe(450) // 400 is not a clear step down
+  expect(videoHold(many(5, { rtt: 320 }), 450, HOLD_CALM - 1)).toBe(450) // a quiet spell does not let go
+  expect(videoHold(many(5, { rtt: 320 }), 450, HOLD_CALM)).toBe(null) // clean for a minute: let go
+  expect([{ rtt: 300 }, { rtt: 300, loss: 0.02 }, { rtt: 300, inLoss: 0.02 }].map(lossy)).toEqual([false, true, true]) // what we lose counts too
 })
 
 test('reports say what drags a link down, how much of a voice was made up, and spot a Bluetooth hands-free microphone', () => {

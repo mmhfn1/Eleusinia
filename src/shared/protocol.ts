@@ -167,7 +167,7 @@ export type Wire =
   // nat: whether the sender is behind a strict router (dht.randomized); older versions never send it.
   // via: the sender accepts links through a friend's relay (from 0.0.45; older versions only while relaying themselves).
   // fwd: 1 when the sender can forward a call mate's stream (main/forwarder.ts); older versions never send it.
-  | ({ t: 'hello'; friend?: boolean; app?: string; call?: number; relay?: Key; via?: boolean; nat?: Nat; fwd?: 1 } & Profile)
+  | ({ t: 'hello'; friend?: boolean; app?: string; call?: number; relay?: Key; via?: boolean; pieces?: boolean; nat?: Nat; fwd?: 1 } & Profile)
   | { t: 'reach'; key: Key; ok?: boolean } // asking a contact whether it can relay us to `key`, and its answer
   | { t: 'relayed'; by: Key } // sent by whoever dialed: this link goes through `by`'s relay (a friend's identity key, or a hosted relay's key)
   | { t: 'group'; g: Group }

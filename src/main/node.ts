@@ -401,6 +401,7 @@ export function createNode({ dir, keyPair, emit, dht, redialMs = 15000, noDirect
       app: version,
       call: CALL_VERSION,
       via: true,
+      pieces: true,
       nat: ourNat(),
       ...(relayKey && { relay: relayKey }),
       ...(forwarder && { fwd: 1 as const }),
@@ -507,6 +508,8 @@ export function createNode({ dir, keyPair, emit, dht, redialMs = 15000, noDirect
       if (w.nat === 'strict' || w.nat === 'ok') natOf.set(key, w.nat)
       if (w.fwd === 1) canFwd.add(key)
       else canFwd.delete(key)
+      if (w.pieces === true) canPiece.add(key)
+      else canPiece.delete(key)
       // Every link opening greets: only a changed profile is written and sent to the window
       const profile = cleanProfile(w)
       if (s.profileV?.[key] !== profileVersion(profile)) s.profileV = { ...s.profileV, [key]: profileVersion(profile) }
@@ -784,6 +787,7 @@ export function createNode({ dir, keyPair, emit, dht, redialMs = 15000, noDirect
   // in it too. callOf: the call each contact is in, from their call signals; ours under our own key.
   const callOf = new Map<Key, string>()
   const canFwd = new Set<Key>() // contacts whose copy forwards (hello.fwd)
+  const canPiece = new Set<Key>() // contacts that rebuild call packets sent in pieces (hello.pieces)
   type Viewing = { layer: Layer; accept?: (sdp: string) => Promise<unknown>; addIce?: (c: unknown) => Promise<unknown> }
   // Streams we forward, by streamer. feed: a second level's upstream forwarder, which offers us the stream as to a
   // viewer (take); otherwise the streamer itself offers it (open)
@@ -1377,7 +1381,7 @@ export function createNode({ dir, keyPair, emit, dht, redialMs = 15000, noDirect
   // Testing only: a simulated bad line on the relayed call path (shared/netsim.ts).
   const sim = parseNetSim(netsim)
   const impair = sim && createImpairment(sim)
-  const relay = createRelay((key, b) => (impair ? impair(() => net.packet(key, b)) : net.packet(key, b)))
+  const relay = createRelay((key, b) => (impair ? impair(() => net.packet(key, b, canPiece.has(key))) : net.packet(key, b, canPiece.has(key))))
   const files = createFiles({
     dir,
     me,

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { StringDecoder } from 'node:string_decoder'
 import BlindRelay from 'blind-relay'
 import DHT from 'hyperdht'
+import { PIECE_MAX, fitsPieces, joiner, splitter } from '../shared/pieces'
 import type { Key, Wire } from '../shared/protocol'
 
 const MAX_LINE = 1 << 20
@@ -46,12 +47,14 @@ export type RelayLimits = { pairs: number; perContact: number; perIp?: number; b
 // perIp is the whole budget, so a user's relay behaves as before; it only accepts contacts anyway.
 export const RELAY_LIMITS: RelayLimits = { pairs: 8, perContact: 4, perIp: 16, bytesPerSec: 24 * 1024 }
 // The project's hosted relays (src/relay/main.ts) accept anyone, and keys cost nothing, so the address cap matters
-// there. 400 KB/s a direction carries a 720p screen share plus voice (design/plan-public-relay.md, Addition).
+// there. 1600 KB/s a direction (about 13 Mbit/s) carries a 1080p60 screen share, which senders cap at
+// HOSTED_SCREEN_KBPS through a hosted relay (shared/video.ts), with a camera, voice and resends; the cut below then
+// only meets a sender that ignores the cap. Was 400 KB/s, which cut 1080p60 shares (tester logs, 28 Nov).
 // 16 per contact: someone behind a strict router links with every contact through it, and both sides dialling at once
 // briefly takes two; at 4 the rest were turned away (relay log, 27 Nov: links dropped while it refused 3 a minute).
 // perIp leaves room for two such people behind one address (a household, a carrier's shared address).
 // shortcut: no separate cap on pairs carrying video yet (40 in the plan), add it with the video phase.
-export const HOSTED_LIMITS: RelayLimits = { pairs: 400, perContact: 16, perIp: 32, bytesPerSec: 400 * 1024 }
+export const HOSTED_LIMITS: RelayLimits = { pairs: 400, perContact: 16, perIp: 32, bytesPerSec: 1600 * 1024 }
 
 // The key our blind relay listens on: separate from the identity, so relay connections never look like a peer link.
 export const relayKeyPair = (secretKey: Buffer): KeyPair =>
@@ -166,6 +169,7 @@ export function createNet(keyPair: KeyPair, on: Handlers, dhtOpts?: object, allo
   // Our identity is the default key, so hyperdht's own dials to a relay show who we are and the relay can check.
   const dht = new DHT({ ...dhtOpts, ...(strict && STRICT.dht), keyPair })
   const links = new Map<Key, { sock: any; initiator: Key; at: number }>()
+  const split = splitter() // one numbering for every link: piece ids only need to differ among recent packets
   const dialing = new Set<string>()
 
   function adopt(sock: any, initiator: Key, via?: Key) {
@@ -201,7 +205,12 @@ export function createNet(keyPair: KeyPair, on: Handlers, dhtOpts?: object, allo
         if (w && typeof w === 'object' && links.get(key)?.sock === sock) on.msg(key, w)
       }
     })
-    sock.on('message', (b: Buffer) => links.get(key)?.sock === sock && on.packet?.(key, b))
+    const join = joiner()
+    sock.on('message', (b: Buffer) => {
+      if (links.get(key)?.sock !== sock) return
+      const p = join(b)
+      if (p) on.packet?.(key, p)
+    })
     sock.on('close', () => {
       if (links.get(key)?.sock !== sock) return
       links.delete(key)
@@ -342,12 +351,14 @@ export function createNet(keyPair: KeyPair, on: Handlers, dhtOpts?: object, allo
         return null
       }
     },
-    // A call packet: sent as an unreliable datagram when it fits, so a lost one is never waited for.
-    // Larger ones (DTLS handshake) go over the reliable stream instead.
-    packet(key: Key, b: Buffer) {
+    // A call packet: sent as an unreliable datagram, so a lost one is never waited for. A larger one goes in pieces to
+    // a peer that rebuilds them (hello.pieces, shared/pieces.ts), else over the reliable stream, where a loss holds up
+    // everything behind it.
+    packet(key: Key, b: Buffer, pieces = false) {
       const sock = links.get(key)?.sock
       if (!sock) return
-      if (b.byteLength <= 1000) sock.trySend(b)
+      if (b.byteLength <= PIECE_MAX) sock.trySend(b)
+      else if (pieces && fitsPieces(b.byteLength)) for (const p of split(b)) sock.trySend(p)
       else sock.write(JSON.stringify({ t: 'pkt', d: b.toString('base64') }) + '\n')
     },
     // Round trip in ms to a few DHT nodes, the fastest counting: how this connection does with nobody else to measure.

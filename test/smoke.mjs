@@ -71,6 +71,11 @@ const hostedMode = relayedMode && process.env.ELEUSINIA_SMOKE_HOSTED === '1'
 const forwardMode = !relayedMode && ['1', 'server', 'large'].includes(process.env.ELEUSINIA_SMOKE_FORWARD)
 const serverMode = forwardMode && process.env.ELEUSINIA_SMOKE_FORWARD === 'server'
 const largeMode = forwardMode && process.env.ELEUSINIA_SMOKE_FORWARD === 'large'
+// ELEUSINIA_SMOKE_STREAM=1: Ann shares at 1080p60 (Chromium's fake source; its pattern is light, so far fewer bits than a game), and the run reports
+// what a viewer got over 20 s; it fails on any freeze, or below 95 % of the frames Ann's encoder sent. Alone it is a short direct run; with RELAYED +
+// HOSTED it measures the hosted relay (add ELEUSINIA_TEST_NET=loss=0.02 for a bad line), with FORWARD=1 a friend
+// forwarding, with FORWARD=server a server forwarder. ELEUSINIA_TEST_NET reaches only the hosted relay's packets.
+const streamMode = process.env.ELEUSINIA_SMOKE_STREAM === '1' && !largeMode
 const uploadEnv = (kbps) => (forwardMode ? { ELEUSINIA_TEST_UPLOAD_KBPS: String(kbps) } : {})
 if ((hostedMode || serverMode) && publicDht) throw new Error('ELEUSINIA_SMOKE_HOSTED and ELEUSINIA_SMOKE_FORWARD=server need the local test DHT')
 // name: relay or forwarder, built by `npm run <name>:build` into deploy/relay/<name>.cjs, started with a temporary
@@ -98,7 +103,10 @@ appEnv.ELEUSINIA_FORWARDERS = serverMode ? await hosted('forwarder') : ''
 async function launch(port, dir = mkdtempSync(join(tmpdir(), 'eleusinia-smoke-')), extraEnv = {}) {
   // The windows overlap, and Windows reports a covered window as hidden; the app then (rightly) asks not to be sent
   // video. Occlusion detection is off so every window counts as visible.
-  const flags = [`--remote-debugging-port=${port}`, '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--disable-features=CalculateNativeWinOcclusion']
+  // Chromium's fake device also stands in for every screen share (its moving test pattern, not the chosen window), at
+  // 20 fps unless told otherwise
+  const fake = streamMode ? '--use-fake-device-for-media-stream=fps=60' : '--use-fake-device-for-media-stream'
+  const flags = [`--remote-debugging-port=${port}`, fake, '--use-fake-ui-for-media-stream', '--disable-features=CalculateNativeWinOcclusion', ...(process.env.ELEUSINIA_SMOKE_CHROMIUM?.split(' ').filter(Boolean) ?? [])] // extra Chromium switches to try
   const child = spawn(exe, [...app, ...flags], { env: { ...appEnv, ...extraEnv, ELEUSINIA_DATA: dir }, stdio: 'ignore' })
   children.push(child)
   let page
@@ -338,17 +346,20 @@ async function relayedRun(ownTitles) {
   await until('A connected to Bob', () => a.ev(`!!document.querySelector('.caller.state-connected')?.textContent.includes('Bob')`))
   await until('B hears Ann through the relay', async () => (await bobQuiet(b, () => b.ev(received('voice')))) > 50, 30)
   await until(`A's call panel says the call is relayed ${route}`, () => a.ev(`document.querySelector('.callers').textContent.includes('relayed ${route}')`), 10)
+  if (streamMode) await streamWindow()
   await a.ev(press('Share screen'))
   await until('A sees the share picker', () => a.ev(`document.querySelectorAll('dialog[open] .source').length > 0`), 20)
   await a.ev(`document.querySelector('dialog[open] #share-tab-window').click()`)
   await pickOwn(a, ownTitles[1])
-  await a.ev(`[...document.querySelectorAll('dialog[open] button')].find((x) => x.textContent === 'Share').click()`)
+  await streamQuality()
+  await a.ev(`[...document.querySelectorAll('dialog[open] button')].find((x) => x.textContent.startsWith('Share')).click()`)
   if (hostedMode) {
     // An Eleusinia relay carries video: B joins the stream and it plays
     await until('B is offered the stream, with Join stream', () => b.ev(`document.querySelector('.stage .screen.invite.big button')?.textContent === 'Join stream'`), 20)
     await b.ev(joinStream)
     await until('B plays the shared window through the hosted relay', async () => (await b.ev(received('screen'))) > 100 && b.ev(`document.querySelector('.stage .screen.big video')?.videoHeight > 0`), 30)
     console.log(`ok   screen video crossed the hosted relay (${await b.ev(received('screen'))} packets)`)
+    await streamCheck(b, 'Bob, through a hosted relay')
     return
   }
   await sleep(8000)
@@ -368,6 +379,7 @@ const stageSays = (text) => `!!document.querySelector('.stage .screen.big figcap
 // so Ann's one copy feeds the server forwarder, which carries it to both.
 // Everyone in a group call with Ann, who shares a window of the test's own
 async function callAndShare(ownTitles) {
+  if (streamMode) await streamWindow()
   const [, ...keys] = await befriendAll()
   const gid = await a.ev(`api.call('createGroup', 'Relay race', ${JSON.stringify(keys)})`)
   const others = everyone.slice(1).map(([p]) => p)
@@ -387,6 +399,7 @@ async function callAndShare(ownTitles) {
   await until('A sees the share picker', () => a.ev(`document.querySelectorAll('dialog[open] .source').length > 0`), 20)
   await a.ev(`document.querySelector('dialog[open] #share-tab-window').click()`)
   await pickOwn(a, ownTitles[1])
+  await streamQuality()
   await sleep(1500) // the upload check, which may turn Share into Share anyway
   await a.ev(`[...document.querySelectorAll('dialog[open] button')].find((x) => x.textContent.startsWith('Share')).click()`)
 }
@@ -397,6 +410,53 @@ const joinOffered = async (p) => {
 const plays = `document.querySelector('.stage .screen.big video')?.videoHeight > 0`
 const framesShown = `document.querySelector('.stage .screen.big video')?.getVideoPlaybackQuality().totalVideoFrames ?? 0`
 const forwardLines = () => a.ev(`api.diagnostics().then((d) => d.events.filter((e) => e.text.startsWith('forwarding our screen')).map((e) => e.text))`)
+
+// Stream mode: Cy's window full screen (1920x1080 here), so the picker offers 1080p; then 1080p at 60 fps and Motion
+// chosen in the open picker. What is sent is Chromium's fake source (see launch), at 60 fps.
+async function streamQuality() {
+  if (!streamMode) return
+  const set = (i, v) => a.ev(`(() => { const el = document.querySelectorAll('dialog[open] .quality select')[${i}]; if (![...el.options].some((o) => o.value === '${v}')) return false; Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(el, '${v}'); el.dispatchEvent(new Event('change', { bubbles: true })); return true })()`)
+  if (!(await set(0, '1080')) || !(await set(1, '60'))) throw new Error('the picker offers no 1080p at 60 fps for the shared window: ' + JSON.stringify(await a.ev(`[...document.querySelectorAll('dialog[open] .quality select')].map((s) => [...s.options].map((o) => o.value))`)))
+  const third = await a.ev(`[...document.querySelectorAll('dialog[open] .quality select')[2]?.options ?? []].map((o) => o.value)`)
+  const motion = third.find((v) => /motion|true/i.test(v))
+  if (motion) await set(2, motion)
+  console.log('      stream mode: sharing at 1080p, 60 fps', motion ? '(motion)' : '')
+}
+async function streamWindow() {
+  await c.ev(`document.documentElement.requestFullscreen()`, true)
+  await until("Cy's window is full screen", () => c.ev(`!!document.fullscreenElement && innerHeight >= 1080`), 10)
+}
+// What viewer p decoded of the stream over 20 s, after 15 s for the bandwidth estimate to ramp up: the busiest inbound
+// video track on any of its connections, and on Ann's side the busiest outbound one.
+async function streamCheck(p, who) {
+  if (!streamMode) return
+  const snap = (dir) => `(async () => { let best = null; for (const pc of window.__pcs.filter((x) => x.connectionState === 'connected')) (await pc.getStats()).forEach((r) => { if (r.type === '${dir}' && r.kind === 'video' && (!best || (r.framesDecoded ?? r.framesEncoded ?? 0) > (best.framesDecoded ?? best.framesEncoded ?? 0))) best = r }); return best && { t: Date.now(), frames: best.framesDecoded ?? best.framesEncoded, h: best.frameHeight, freezes: best.freezeCount ?? 0, frozen: best.totalFreezesDuration ?? 0, dropped: best.framesDropped ?? 0, bytes: best.bytesReceived ?? best.bytesSent, lost: best.packetsLost ?? 0, nacks: best.nackCount ?? 0, fec: best.fecPacketsReceived ?? 0, fecUsed: (best.fecPacketsReceived ?? 0) - (best.fecPacketsDiscarded ?? 0), limit: best.qualityLimitationReason, enc: best.encoderImplementation ?? best.decoderImplementation, rtx: best.retransmittedPacketsReceived ?? best.retransmittedPacketsSent ?? 0, pli: best.pliCount ?? 0, keys: best.keyFramesDecoded ?? best.keyFramesEncoded ?? 0, got: best.packetsReceived ?? best.packetsSent ?? 0, jb: best.jitterBufferDelay ?? 0, jbOut: best.jitterBufferEmittedCount ?? 0, hold: window.__pcs.flatMap((pc) => pc.getReceivers()).filter((x) => x.track?.kind === 'video').map((x) => x.jitterBufferTarget) } })()`
+  await sleep(15000)
+  const [v0, s0] = [await p.ev(snap('inbound-rtp')), await a.ev(snap('outbound-rtp'))]
+  await sleep(20000)
+  const [v1, s1] = [await p.ev(snap('inbound-rtp')), await a.ev(snap('outbound-rtp'))]
+  // What Ann's capture delivered, to tell a slow source from a slow route
+  const capture = await a.ev(`(async () => { let m = null; for (const pc of window.__pcs.filter((x) => x.connectionState === 'connected')) (await pc.getStats()).forEach((r) => { if (r.type === 'media-source' && r.kind === 'video' && (!m || r.framesPerSecond > m.framesPerSecond)) m = r }); const t = [...(window.__pcs ?? [])].flatMap((pc) => pc.getSenders()).map((x) => x.track).find((x) => x?.kind === 'video' && x.readyState === 'live'); return { fps: m?.framesPerSecond, w: m?.width, h: m?.height, settings: t?.getSettings && { fr: t.getSettings().frameRate, w: t.getSettings().width, h: t.getSettings().height }, hint: t?.contentHint } })()`)
+  console.log(`      stream: Ann's capture: ${JSON.stringify(capture)}`)
+  if (!v0 || !v1) throw new Error(`${who} receives no video`)
+  const secs = (v1.t - v0.t) / 1000
+  const r = { fps: +((v1.frames - v0.frames) / secs).toFixed(1), height: v1.h, freezes: v1.freezes - v0.freezes, frozenMs: Math.round((v1.frozen - v0.frozen) * 1000), dropped: v1.dropped - v0.dropped, lost: v1.lost - v0.lost, nacks: v1.nacks - v0.nacks, fec: v1.fec - v0.fec, fecUsed: v1.fecUsed - v0.fecUsed, mbps: +(((v1.bytes - v0.bytes) * 8) / secs / 1e6).toFixed(2), decoder: v1.enc, bufferMs: Math.round(((v1.jb - v0.jb) / Math.max(1, v1.jbOut - v0.jbOut)) * 1000), hold: v1.hold, got: v1.got - v0.got, rtx: v1.rtx - v0.rtx, pli: v1.pli - v0.pli, keys: v1.keys - v0.keys, sent: s0 && s1 && { packets: s1.got - s0.got, rtx: s1.rtx - s0.rtx, nacks: s1.nacks - s0.nacks, pli: s1.pli - s0.pli, keys: s1.keys - s0.keys, fps: +((s1.frames - s0.frames) / secs).toFixed(1), height: s1.h, limit: s1.limit, encoder: s1.enc } }
+  console.log(`      stream: ${who}: ${JSON.stringify(r)}`)
+  await p.shot('stream-viewer')
+  // The route is judged against what Ann's encoder sent, since the fake source and a software encoder on a machine
+  // running every window of the test fall short of 60 on their own
+  const sent = r.sent?.fps ?? 60
+  if (r.fps < sent * 0.95 || r.freezes > 0 || r.height < 1080) throw new Error(`${who} got ${r.fps} of the ${sent} fps sent, at ${r.height}p, with ${r.freezes} freezes (${r.frozenMs} ms)`)
+  console.log(`ok   ${who}: 1080p at ${r.fps} fps (${sent} sent), no freezes`)
+}
+// Stream mode on its own: the direct route, Ann sharing to Bob
+async function streamRun(ownTitles) {
+  console.log('--- Stream: Ann shares 1080p60 to Bob directly')
+  await callAndShare(ownTitles)
+  await joinOffered(b)
+  await until("Bob plays Ann's screen", () => b.ev(plays), 30)
+  await streamCheck(b, 'Bob, direct')
+}
 
 async function forwardRun(ownTitles) {
   const via = serverMode ? 'through an Eleusinia server' : 'through Bob'
@@ -417,6 +477,7 @@ async function forwardRun(ownTitles) {
   const lines = await forwardLines()
   console.log('      Ann:', lines.join(' | '))
   if (!lines.some((l) => l.startsWith('forwarding our screen through 1'))) throw new Error('Ann did not log forwarding')
+  await streamCheck(c, `Cy, ${via}`)
   if (serverMode) return
 
   console.log('--- Forwarding: Bob leaves; Cy gets Ann\'s screen direct again')
@@ -541,7 +602,7 @@ const annGame = {
 const annGsiCfg = mkdtempSync(join(tmpdir(), 'eleusinia-smoke-gsi-')) // one subfolder per game
 // Two weeks of Ann's play, as if counted day by day (ELEUSINIA_TEST_PLAYED: minutes per game per days ago)
 const annPlayed = { 0: { 'Counter-Strike 2': 95 }, 1: { 'Counter-Strike 2': 140, 'Dota 2': 45 }, 3: { 'Destiny 2': 260 }, 6: { 'Dota 2': 30 }, 13: { 'Dota 2': 300 } }
-const annEnv = { ...strictEnv, ...uploadEnv(3000), ELEUSINIA_TEST_ACTIVITY: JSON.stringify(annGame), ELEUSINIA_TEST_GSI_CFG: annGsiCfg, ELEUSINIA_TEST_PLAYED: JSON.stringify(annPlayed) }
+const annEnv = { ...strictEnv, ...uploadEnv(streamMode ? 15000 : 3000), ELEUSINIA_TEST_ACTIVITY: JSON.stringify(annGame), ELEUSINIA_TEST_GSI_CFG: annGsiCfg, ELEUSINIA_TEST_PLAYED: JSON.stringify(annPlayed) }
 let a = await launch(9231, undefined, annEnv)
 // Bob plays Destiny 2 and links a stand-in for bungie.net (test/fake-bungie.mjs) that approves at once.
 const bobGame = { name: 'Destiny 2', source: 'steam', app: 1085660, played: 211683 }
@@ -588,6 +649,7 @@ try {
   if (relayedMode) await relayedRun(ownTitles)
   else if (largeMode) await largeRun(ownTitles)
   else if (forwardMode) await forwardRun(ownTitles)
+  else if (streamMode) await streamRun(ownTitles)
   else {
   const ids = {}
   for (const [p, n] of [[b, 'Bob'], [c, 'Cy']]) {
@@ -1873,7 +1935,7 @@ try {
   for (const p of [a, b, c]) await p.ev(press('Disconnect'))
   }
   // The audit's extra stops: every Settings section, and the main screens again in Ivory (data-theme, as theme.ts sets it)
-  if (auditDir && !forwardMode && !relayedMode) {
+  if (auditDir && !forwardMode && !relayedMode && !streamMode) {
     console.log('--- Audit: Settings section by section, and the main screens in Ivory')
     const openSettings = () => a.ev(`document.querySelector('.user-bar button[title="Settings"]').click()`)
     const walk = async (theme) => {
@@ -1901,7 +1963,7 @@ try {
     await a.shot('card-own-ivory')
     await a.ev(`[...document.querySelectorAll('dialog[open] button')].find(x => x.textContent === 'Close')?.click()`)
   }
-  if (!forwardMode && !relayedMode) {
+  if (!forwardMode && !relayedMode && !streamMode) {
     console.log('--- The look at a small window, at 125 % and 150 %, with reduced motion and from the keyboard')
     // A window's CSS size at each: 900x600, and 1280x800 at 125 % and 150 % (Windows scaling or Ctrl +)
     for (const [w, h, scale, label] of [[900, 600, 1, '900x600'], [1024, 640, 1.25, '125'], [853, 533, 1.5, '150']]) {

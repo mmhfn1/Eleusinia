@@ -7,7 +7,7 @@ import { type Jingle, LOOP_EVERY, RING_MS, loopNow } from '../shared/jingles'
 import { type Mate, type Reason, type Tree, forward, reforward } from '../shared/forward'
 import type { Fwd } from '../shared/fwdproto'
 import { CALL_VERSION, type Event, type Key, type State, isKey, mutedNow } from '../shared/protocol'
-import { type PingReading, SAMPLE_EVERY, type Sample, grade, handsFree, jitterTarget, ownLoss, ownLossWords, patched, pingSummary, remember, rememberPing, trouble, videoHold, worst } from '../shared/quality'
+import { type PingReading, SAMPLE_EVERY, type Sample, grade, handsFree, jitterTarget, lossy, ownLoss, ownLossWords, patched, pingSummary, remember, rememberPing, trouble, videoHold, worst } from '../shared/quality'
 import type { SourceKind } from '../shared/sources'
 import { gate, hear, rms } from '../shared/speaking'
 import { type Opener, type Sealer, createOpener, createSealer } from '../shared/streamkeys'
@@ -29,6 +29,8 @@ import {
   cleanPreview,
   cameraSource,
   encodingFor,
+  HOSTED_CAMERA_KBPS,
+  HOSTED_SCREEN_KBPS,
   streamKbps,
   streamSummary,
   widthFor,
@@ -417,6 +419,13 @@ export const watch = (k: Key | null) => ((watched = k), notify())
 export const noVideo = (k: Key) => !!state.settings.noVideo?.includes(k)
 let starved = 0 // samples in a row where our stream to someone was held back by their or our bandwidth
 let cpuBound = 0 // ... or by our computer not encoding fast enough
+// Screens go out in H.264 High where a graphics card encodes it (NVENC, Quick Sync, AMF, VideoToolbox): software VP9
+// and VP8 fall short of 1080p60 (design: streaming fix, step 4). Chromium offers High profile only with a hardware
+// encoder behind it, and checkLimits reads back the encoder that runs: a software one turns this off for the session.
+let hwShare: 'try' | 'off' = 'try'
+const HARDWARE = /external|accelerator|mediafoundation|videotoolbox|vaapi|nvenc/i
+const isHigh = (c: { mimeType: string; sdpFmtpLine?: string }) =>
+  /^video\/h264$/i.test(c.mimeType) && /profile-level-id=(64|4d)/i.test(c.sdpFmtpLine ?? '') && /packetization-mode=1/.test(c.sdpFmtpLine ?? '')
 let upload: { kbps: number | null; at: number } | null = null
 let notify = () => {}
 export const onChange = (fn: () => void) => void (notify = fn)
@@ -556,12 +565,18 @@ function slotsOf(pc: RTCPeerConnection) {
 // One change at a time per sender: setParameters turns down parameters read before another change landed, so two
 // overlapping changes (a viewer's want, a quality switch, a reconnect) would lose one without a word.
 const changing = new WeakMap<RTCRtpSender, Promise<void>>()
-function setEncoding(sender: RTCRtpSender, e: object) {
+// hw: a screen sender's codec, H.264 High in hardware while hwShare allows it, else the connection's default
+function setEncoding(sender: RTCRtpSender, e: object, hw?: boolean) {
   const next = (changing.get(sender) ?? Promise.resolve()).then(async () => {
     const p = sender.getParameters()
     if (!p.encodings?.length) return // not negotiated yet; applied again once connected
     Object.assign(p.encodings[0], e)
-    await sender.setParameters(p).catch(() => {})
+    const enc = p.encodings[0] as RTCRtpEncodingParameters & { codec?: object }
+    const high = hw === undefined ? undefined : hw && hwShare === 'try' ? p.codecs.find(isHigh) : null
+    if (high) enc.codec = { mimeType: high.mimeType, clockRate: high.clockRate, sdpFmtpLine: high.sdpFmtpLine }
+    else if (high === null) delete enc.codec
+    // A Chromium without per-sender codecs refuses the whole change: the bitrate still has to apply
+    await sender.setParameters(p).catch(() => (delete enc.codec, sender.setParameters(p))).catch(() => {})
   })
   changing.set(sender, next)
   return next
@@ -872,10 +887,11 @@ async function applyLevel(k: Key) {
   if (!p) return
   const s = slotsOf(p.pc)
   const direct = forwarded(k) ? 'off' : want('screen', k) // served through a forwarder: no direct copy
-  if (screen && s.screen) await setEncoding(s.screen.sender, encodingFor(direct, screen.q, streamKbps(screen.src, screen.q)))
+  const cap = (kbps: number, max: number) => (state?.hostedRelayed?.includes(k) ? Math.min(kbps, max) : kbps)
+  if (screen && s.screen) await setEncoding(s.screen.sender, encodingFor(direct, screen.q, cap(streamKbps(screen.src, screen.q), HOSTED_SCREEN_KBPS)), true)
   // The sound goes to everyone who joined, even with their window minimised or the video hidden ('audio')
   if (screen?.sound && s.sound) await setEncoding(s.sound.sender, { active: direct !== 'off', maxBitrate: SOUND_KBPS * 1000 })
-  if (camera && s.camera) await setEncoding(s.camera.sender, encodingFor(want('camera', k), camera.q, streamKbps(camera.src, camera.q)))
+  if (camera && s.camera) await setEncoding(s.camera.sender, encodingFor(want('camera', k), camera.q, cap(streamKbps(camera.src, camera.q), HOSTED_CAMERA_KBPS)))
   for (const t of [s.screen, s.camera]) if (t) await setEncoding(t.sender, LOW)
 }
 
@@ -1119,8 +1135,15 @@ async function checkLimits() {
     for (const [slot] of outs) {
       const t = slotsOf(p.pc)[slot]
       if (!t || want(slot, k) !== 'full') continue
-      ;(await t.sender.getStats()).forEach((r: any) => {
+      const stats = await t.sender.getStats()
+      stats.forEach((r: any) => {
         if (r.type !== 'outbound-rtp') return
+        const codec = stats.get(r.codecId)?.mimeType
+        if (slot === 'screen' && hwShare === 'try' && /h264/i.test(codec ?? '') && r.encoderImplementation && !HARDWARE.test(r.encoderImplementation)) {
+          hwShare = 'off'
+          log(`screen: H.264 is encoded in software here (${r.encoderImplementation}), back to the default codec`)
+          for (const k of peers.keys()) applyLevel(k)
+        }
         bandwidth ||= r.qualityLimitationReason === 'bandwidth'
         cpu ||= r.qualityLimitationReason === 'cpu'
         sent[slot].push({ reason: r.qualityLimitationReason ?? 'none', fps: r.framesPerSecond ?? 0, height: r.frameHeight ?? 0 })
@@ -1211,14 +1234,16 @@ async function hearing(k: Key, pc: RTCPeerConnection, at: number) {
 }
 
 // Their screen and camera wait for resent pieces on a long lossy link (videoHold).
-function holdVideo(k: Key, pc: RTCPeerConnection) {
+const lostAt = new Map<Key, number>() // when a sample last showed loss on their link
+function holdVideo(k: Key, pc: RTCPeerConnection, at: number) {
+  if (samples.get(k)?.some(lossy)) lostAt.set(k, at)
   const { screen, camera } = slotsOf(pc)
   for (const t of [screen, camera]) {
     const r = t?.receiver as (RTCRtpReceiver & { jitterBufferTarget?: number | null }) | undefined
     if (!r || !('jitterBufferTarget' in r)) continue
-    const hold = videoHold(samples.get(k), r.jitterBufferTarget ?? null)
+    const hold = videoHold(samples.get(k), r.jitterBufferTarget ?? null, at - (lostAt.get(k) ?? -Infinity), t === screen)
     if (r.jitterBufferTarget === hold) continue
-    if (t === camera) log(`holding ${hold ?? 0} ms of ${who(k)}'s video`)
+    log(`holding ${hold ?? 0} ms of ${who(k)}'s ${t === screen ? 'screen' : 'camera'}`)
     r.jitterBufferTarget = hold
   }
 }
@@ -1229,7 +1254,7 @@ async function measure() {
   measuring = true
   try {
     const live = [...peers].filter(([, p]) => p.pc.connectionState === 'connected')
-    for (const m of [samples, pingReadings, counters, concealment, patchy]) for (const k of m.keys()) if (k && !live.some(([l]) => l === k)) m.delete(k)
+    for (const m of [samples, pingReadings, counters, concealment, patchy, lostAt]) for (const k of m.keys()) if (k && !live.some(([l]) => l === k)) m.delete(k)
     const at = Date.now()
     for (const [k, p] of peers) await hearing(k, p.pc, at).catch(() => {}) // every connection, connected or not
     if (live.length) {
@@ -1239,7 +1264,7 @@ async function measure() {
         const { s, fresh, route } = await sampleLink(k, p.pc).catch(() => ({ s: null, fresh: null, route: null }))
         if (route) noteRoute(k, p, route)
         if (s) samples.set(k, remember(samples.get(k), s))
-        holdVideo(k, p.pc)
+        holdVideo(k, p.pc, at)
         if (fresh !== null) pingReadings.set(k, rememberPing(pingReadings.get(k), { ms: fresh, at }))
       }
     } else {
@@ -1428,6 +1453,7 @@ function end(quiet: boolean) {
   samples.clear()
   pingReadings.clear()
   counters.clear()
+  lostAt.clear()
   heardFrom.clear()
   shares.clear()
   cameras.clear()
@@ -1706,6 +1732,7 @@ export function onState(next: State) {
   // Disable video: what we showed of them goes off at once (the Stage then leaves them out)
   for (const k of next.settings.noVideo ?? []) if (!prev.settings.noVideo?.includes(k)) (show(k, 'screen', 'off'), show(k, 'camera', 'off'), watched === k && (watched = null))
   for (const k of new Set([...prev.relayed, ...next.relayed])) if (prev.relayed.includes(k) !== next.relayed.includes(k)) applyLevel(k)
+  for (const k of new Set([...prev.hostedRelayed, ...next.hostedRelayed])) if (prev.hostedRelayed.includes(k) !== next.hostedRelayed.includes(k)) applyLevel(k)
   applyDeafen()
   if (a.mic !== b.mic || a.out !== b.out || a.micLabel !== b.micLabel || a.outLabel !== b.outLabel) followDevices()
   if (stream && (a.noiseSuppression !== false) !== (b.noiseSuppression !== false)) useMic(micId) // reopened with the other filter
