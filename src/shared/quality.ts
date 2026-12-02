@@ -39,15 +39,19 @@ export const jitterTarget = (jitterMs: number, current: number | null = null) =>
 export const settle = (want: number | null, current: number | null, gap: number) =>
   want !== null && current ? (want >= current || current - want >= gap ? want : current) : want
 
-// How long a screen or camera's player waits for late pieces, in ms. On a long route that loses packets, a lost
-// piece is resent and arrives a round trip later; without the wait it misses its frame and the picture freezes (about
-// 10 % of the time at 340 ms and 3 % loss). Smooth video a little behind the voice beats a stuttering one; any loss in
-// the last ~10 s keeps it, and 50 ms steps keep it from following every wobble of the round trip. Short or clean links: none (Chromium's own choice).
-export function videoHold(samples: Sample[] = [], current: number | null = null): number | null {
+// How long a screen or camera's player waits for late pieces, in ms. On a long route that loses packets, a lost piece
+// is resent and arrives a round trip later; without the wait it misses its frame and the picture freezes (about 10 %
+// of the time at 340 ms and 3 % loss). A camera waits for one resend, as it should stay near the voice. A screen waits
+// for two: a resend lost as well let everything behind it into the decoder at once, which dropped frames and froze until
+// a new key frame. The hold stays HOLD_CALM after the last loss seen, since 2 % loss often shows none for 10 s, and 50 ms
+// steps keep it from following every wobble of the round trip. Short or clean links: none (Chromium's own choice).
+export const HOLD_CALM = 60_000
+export const lossy = (s: Sample) => Math.max(s.loss ?? 0, s.inLoss ?? 0) >= 0.005
+export function videoHold(samples: Sample[] = [], current: number | null = null, sinceLoss = Infinity, screen = false): number | null {
   if (!samples.length) return null
   const rtt = median(samples.map((s) => s.rtt))
-  const lossy = samples.some((s) => (s.loss ?? 0) >= 0.005)
-  return settle(lossy && rtt >= 100 && Number.isFinite(rtt) ? Math.min(500, Math.ceil((rtt * 1.2) / 50) * 50) : null, current, 100)
+  const [trips, max] = screen ? [2.2, 800] : [1.2, 500]
+  return settle(sinceLoss < HOLD_CALM && rtt >= 100 && Number.isFinite(rtt) ? Math.min(max, Math.ceil((rtt * trips) / 50) * 50) : null, current, 100)
 }
 
 // What drags a link below good, for the diagnostics: the loss and jitter grade() counts, so a report says why.

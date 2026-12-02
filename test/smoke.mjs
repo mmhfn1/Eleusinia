@@ -106,7 +106,7 @@ async function launch(port, dir = mkdtempSync(join(tmpdir(), 'eleusinia-smoke-')
   // Chromium's fake device also stands in for every screen share (its moving test pattern, not the chosen window), at
   // 20 fps unless told otherwise
   const fake = streamMode ? '--use-fake-device-for-media-stream=fps=60' : '--use-fake-device-for-media-stream'
-  const flags = [`--remote-debugging-port=${port}`, fake, '--use-fake-ui-for-media-stream', '--disable-features=CalculateNativeWinOcclusion']
+  const flags = [`--remote-debugging-port=${port}`, fake, '--use-fake-ui-for-media-stream', '--disable-features=CalculateNativeWinOcclusion', ...(process.env.ELEUSINIA_SMOKE_CHROMIUM?.split(' ').filter(Boolean) ?? [])] // extra Chromium switches to try
   const child = spawn(exe, [...app, ...flags], { env: { ...appEnv, ...extraEnv, ELEUSINIA_DATA: dir }, stdio: 'ignore' })
   children.push(child)
   let page
@@ -430,7 +430,7 @@ async function streamWindow() {
 // video track on any of its connections, and on Ann's side the busiest outbound one.
 async function streamCheck(p, who) {
   if (!streamMode) return
-  const snap = (dir) => `(async () => { let best = null; for (const pc of window.__pcs.filter((x) => x.connectionState === 'connected')) (await pc.getStats()).forEach((r) => { if (r.type === '${dir}' && r.kind === 'video' && (!best || (r.framesDecoded ?? r.framesEncoded ?? 0) > (best.framesDecoded ?? best.framesEncoded ?? 0))) best = r }); return best && { t: Date.now(), frames: best.framesDecoded ?? best.framesEncoded, h: best.frameHeight, freezes: best.freezeCount ?? 0, frozen: best.totalFreezesDuration ?? 0, dropped: best.framesDropped ?? 0, bytes: best.bytesReceived ?? best.bytesSent, lost: best.packetsLost ?? 0, nacks: best.nackCount ?? 0, limit: best.qualityLimitationReason, enc: best.encoderImplementation ?? best.decoderImplementation } })()`
+  const snap = (dir) => `(async () => { let best = null; for (const pc of window.__pcs.filter((x) => x.connectionState === 'connected')) (await pc.getStats()).forEach((r) => { if (r.type === '${dir}' && r.kind === 'video' && (!best || (r.framesDecoded ?? r.framesEncoded ?? 0) > (best.framesDecoded ?? best.framesEncoded ?? 0))) best = r }); return best && { t: Date.now(), frames: best.framesDecoded ?? best.framesEncoded, h: best.frameHeight, freezes: best.freezeCount ?? 0, frozen: best.totalFreezesDuration ?? 0, dropped: best.framesDropped ?? 0, bytes: best.bytesReceived ?? best.bytesSent, lost: best.packetsLost ?? 0, nacks: best.nackCount ?? 0, fec: best.fecPacketsReceived ?? 0, fecUsed: (best.fecPacketsReceived ?? 0) - (best.fecPacketsDiscarded ?? 0), limit: best.qualityLimitationReason, enc: best.encoderImplementation ?? best.decoderImplementation, rtx: best.retransmittedPacketsReceived ?? best.retransmittedPacketsSent ?? 0, pli: best.pliCount ?? 0, keys: best.keyFramesDecoded ?? best.keyFramesEncoded ?? 0, got: best.packetsReceived ?? best.packetsSent ?? 0, jb: best.jitterBufferDelay ?? 0, jbOut: best.jitterBufferEmittedCount ?? 0, hold: window.__pcs.flatMap((pc) => pc.getReceivers()).filter((x) => x.track?.kind === 'video').map((x) => x.jitterBufferTarget) } })()`
   await sleep(15000)
   const [v0, s0] = [await p.ev(snap('inbound-rtp')), await a.ev(snap('outbound-rtp'))]
   await sleep(20000)
@@ -440,7 +440,7 @@ async function streamCheck(p, who) {
   console.log(`      stream: Ann's capture: ${JSON.stringify(capture)}`)
   if (!v0 || !v1) throw new Error(`${who} receives no video`)
   const secs = (v1.t - v0.t) / 1000
-  const r = { fps: +((v1.frames - v0.frames) / secs).toFixed(1), height: v1.h, freezes: v1.freezes - v0.freezes, frozenMs: Math.round((v1.frozen - v0.frozen) * 1000), dropped: v1.dropped - v0.dropped, lost: v1.lost - v0.lost, nacks: v1.nacks - v0.nacks, mbps: +(((v1.bytes - v0.bytes) * 8) / secs / 1e6).toFixed(2), decoder: v1.enc, sent: s0 && s1 && { fps: +((s1.frames - s0.frames) / secs).toFixed(1), height: s1.h, limit: s1.limit, encoder: s1.enc } }
+  const r = { fps: +((v1.frames - v0.frames) / secs).toFixed(1), height: v1.h, freezes: v1.freezes - v0.freezes, frozenMs: Math.round((v1.frozen - v0.frozen) * 1000), dropped: v1.dropped - v0.dropped, lost: v1.lost - v0.lost, nacks: v1.nacks - v0.nacks, fec: v1.fec - v0.fec, fecUsed: v1.fecUsed - v0.fecUsed, mbps: +(((v1.bytes - v0.bytes) * 8) / secs / 1e6).toFixed(2), decoder: v1.enc, bufferMs: Math.round(((v1.jb - v0.jb) / Math.max(1, v1.jbOut - v0.jbOut)) * 1000), hold: v1.hold, got: v1.got - v0.got, rtx: v1.rtx - v0.rtx, pli: v1.pli - v0.pli, keys: v1.keys - v0.keys, sent: s0 && s1 && { packets: s1.got - s0.got, rtx: s1.rtx - s0.rtx, nacks: s1.nacks - s0.nacks, pli: s1.pli - s0.pli, keys: s1.keys - s0.keys, fps: +((s1.frames - s0.frames) / secs).toFixed(1), height: s1.h, limit: s1.limit, encoder: s1.enc } }
   console.log(`      stream: ${who}: ${JSON.stringify(r)}`)
   await p.shot('stream-viewer')
   // The route is judged against what Ann's encoder sent, since the fake source and a software encoder on a machine

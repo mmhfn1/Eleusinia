@@ -7,7 +7,7 @@ import { type Jingle, LOOP_EVERY, RING_MS, loopNow } from '../shared/jingles'
 import { type Mate, type Reason, type Tree, forward, reforward } from '../shared/forward'
 import type { Fwd } from '../shared/fwdproto'
 import { CALL_VERSION, type Event, type Key, type State, isKey, mutedNow } from '../shared/protocol'
-import { type PingReading, SAMPLE_EVERY, type Sample, grade, handsFree, jitterTarget, ownLoss, ownLossWords, patched, pingSummary, remember, rememberPing, trouble, videoHold, worst } from '../shared/quality'
+import { type PingReading, SAMPLE_EVERY, type Sample, grade, handsFree, jitterTarget, lossy, ownLoss, ownLossWords, patched, pingSummary, remember, rememberPing, trouble, videoHold, worst } from '../shared/quality'
 import type { SourceKind } from '../shared/sources'
 import { gate, hear, rms } from '../shared/speaking'
 import { type Opener, type Sealer, createOpener, createSealer } from '../shared/streamkeys'
@@ -1234,14 +1234,16 @@ async function hearing(k: Key, pc: RTCPeerConnection, at: number) {
 }
 
 // Their screen and camera wait for resent pieces on a long lossy link (videoHold).
-function holdVideo(k: Key, pc: RTCPeerConnection) {
+const lostAt = new Map<Key, number>() // when a sample last showed loss on their link
+function holdVideo(k: Key, pc: RTCPeerConnection, at: number) {
+  if (samples.get(k)?.some(lossy)) lostAt.set(k, at)
   const { screen, camera } = slotsOf(pc)
   for (const t of [screen, camera]) {
     const r = t?.receiver as (RTCRtpReceiver & { jitterBufferTarget?: number | null }) | undefined
     if (!r || !('jitterBufferTarget' in r)) continue
-    const hold = videoHold(samples.get(k), r.jitterBufferTarget ?? null)
+    const hold = videoHold(samples.get(k), r.jitterBufferTarget ?? null, at - (lostAt.get(k) ?? -Infinity), t === screen)
     if (r.jitterBufferTarget === hold) continue
-    if (t === camera) log(`holding ${hold ?? 0} ms of ${who(k)}'s video`)
+    log(`holding ${hold ?? 0} ms of ${who(k)}'s ${t === screen ? 'screen' : 'camera'}`)
     r.jitterBufferTarget = hold
   }
 }
@@ -1252,7 +1254,7 @@ async function measure() {
   measuring = true
   try {
     const live = [...peers].filter(([, p]) => p.pc.connectionState === 'connected')
-    for (const m of [samples, pingReadings, counters, concealment, patchy]) for (const k of m.keys()) if (k && !live.some(([l]) => l === k)) m.delete(k)
+    for (const m of [samples, pingReadings, counters, concealment, patchy, lostAt]) for (const k of m.keys()) if (k && !live.some(([l]) => l === k)) m.delete(k)
     const at = Date.now()
     for (const [k, p] of peers) await hearing(k, p.pc, at).catch(() => {}) // every connection, connected or not
     if (live.length) {
@@ -1262,7 +1264,7 @@ async function measure() {
         const { s, fresh, route } = await sampleLink(k, p.pc).catch(() => ({ s: null, fresh: null, route: null }))
         if (route) noteRoute(k, p, route)
         if (s) samples.set(k, remember(samples.get(k), s))
-        holdVideo(k, p.pc)
+        holdVideo(k, p.pc, at)
         if (fresh !== null) pingReadings.set(k, rememberPing(pingReadings.get(k), { ms: fresh, at }))
       }
     } else {
@@ -1451,6 +1453,7 @@ function end(quiet: boolean) {
   samples.clear()
   pingReadings.clear()
   counters.clear()
+  lostAt.clear()
   heardFrom.clear()
   shares.clear()
   cameras.clear()
