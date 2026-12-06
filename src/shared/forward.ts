@@ -92,18 +92,19 @@ export function reforward(prev: Tree, i: Input, reasons: Reason[]): Tree {
   }
   // No room to feed a new carrier: a direct viewer it can serve moves onto it, freeing their copy. One stays direct,
   // except for the server: an upload carrying a single copy is better spent on its feed than on one viewer.
-  const freeSlot = (strict: boolean, forServer: boolean) => {
+  const freeSlot = (strict: boolean, anyOne: boolean) => {
     const direct = Object.keys(seats).filter((k) => seats[k].from === 'streamer' && !seats[k].low && !seats[k].over && !carrier(k))
-    const moved = direct.length > (forServer ? 0 : 1) ? direct.filter((k) => !(strict && strictOf(k))).at(-1) : undefined
+    const moved = direct.length > (anyOne ? 0 : 1) ? direct.filter((k) => !(strict && strictOf(k))).at(-1) : undefined
     if (moved) delete seats[moved], (streamer.room += full)
     return moved
   }
   // Feeds k one copy and makes it a carrier. The server may be fed by a viewer promoted to forward, strict or not, since
-  // it has a public address. Freeing a slot needs room for two: the viewer moved and the one who asked.
-  const feed = (k: Key, strict: boolean) => {
+  // it has a public address. Freeing a slot needs room for two: the viewer moved and the one who asked. A viewer fed
+  // for itself may free the last direct copy, as it watches that copy: one viewer still gets it direct.
+  const feed = (k: Key, strict: boolean, self = false) => {
     const p = (c?: Carrier) => (c && c.level < MAX_LEVELS ? c : undefined)
     const f = pick(full, strict, true) ?? (k === server ? p(promote(false)) : undefined)
-    const moved = f || roomOf(k) < 2 * full ? undefined : freeSlot(strict, k === server)
+    const moved = f || roomOf(k) < 2 * full ? undefined : freeSlot(strict, self || k === server)
     if (!f && !moved) return
     if (seats[k]) carrier(seats[k].from)!.room += low // a thumbnail viewer now takes the full stream
     sit(k, f ?? streamer)
@@ -125,7 +126,10 @@ export function reforward(prev: Tree, i: Input, reasons: Reason[]): Tree {
   for (const m of i.mates.filter((m) => m.want === 'full' && !seats[m.key]).sort(pref)) {
     if (seats[m.key]) continue // opened as a forwarder meanwhile
     const c = pick(full, m.strict) ?? promote(m.strict) ?? openMate(m) ?? openServer()
-    c ? sit(m.key, c) : sit(m.key, streamer, false, true)
+    // No carrier for it: it takes a direct viewer's copy and carries them, as when its spare upload became known only
+    // after the first plan seated someone else; else it goes direct over budget
+    if (c) sit(m.key, c)
+    else if (!(alive(m.key) && roomOf(m.key) >= full && feed(m.key, m.strict, true))) sit(m.key, streamer, false, true)
   }
   for (const m of i.mates.filter((m) => (m.want === 'thumb' || m.want === 'audio') && !seats[m.key])) {
     const c = pick(low, m.strict)
