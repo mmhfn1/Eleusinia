@@ -192,7 +192,7 @@ function shareKeys(slot: Slot) {
 const ICE = [{ urls: 'stun:stun.l.google.com:19302' }]
 const SPARE_CAP = 100000 // kbps; a reported spare upload is believed up to this
 type Up = { pc: RTCPeerConnection; candidates: ReturnType<typeof createCandidates>; at: number; sent: string }
-type In = { via: Key; pc: RTCPeerConnection; candidates: ReturnType<typeof createCandidates>; at: number; stream?: MediaStream; sound?: MediaStreamTrack; ok: boolean; bytes: number; still: number; snd?: { source: MediaStreamAudioSourceNode; gain: GainNode; el: HTMLAudioElement } }
+type In = { via: Key; pc: RTCPeerConnection; candidates: ReturnType<typeof createCandidates>; at: number; stream?: MediaStream; sound?: MediaStreamTrack; ok: boolean; bytes: number; still: number; seen: Sample[]; heard?: { lost: number; got: number }; lostAt?: number; snd?: { source: MediaStreamAudioSourceNode; gain: GainNode; el: HTMLAudioElement } }
 let tree: Tree | null = null
 let via: Record<Key, Key> = {} // viewer -> forwarder, as last told in our share signal
 let cut = new Set<Key>() // viewers whose direct copy is off because the forwarded one plays
@@ -350,7 +350,7 @@ async function takeOffer(f: Key, s: Key, sdp: string) {
   early.delete(s)
   closeIn(s, false)
   const pc = e2eeConnection({ iceServers: ICE })
-  const i: In = { via: f, pc, candidates: createCandidates(pc), at: Date.now(), ok: false, bytes: 0, still: 0 }
+  const i: In = { via: f, pc, candidates: createCandidates(pc), at: Date.now(), ok: false, bytes: 0, still: 0, seen: [] }
   inbound.set(s, i)
   pc.ontrack = (e) => {
     decryptIn(e.receiver, s, 'screen')
@@ -384,11 +384,16 @@ async function checkIn() {
   for (const [s, i] of inbound) {
     let frames = 0
     let bytes = 0
-    for (const r of i.pc.getReceivers())
-      (await r.getStats()).forEach((x: any) => x.type === 'inbound-rtp' && ((bytes += x.bytesReceived ?? 0), x.kind === 'video' && (frames = x.framesDecoded ?? 0)))
+    let rtt: number | undefined
+    let heard = { lost: 0, got: 0 }
+    ;(await i.pc.getStats()).forEach((x: any) => {
+      if (x.type === 'inbound-rtp') (bytes += x.bytesReceived ?? 0), x.kind === 'video' && ((frames = x.framesDecoded ?? 0), (heard = { lost: Math.max(0, x.packetsLost ?? 0), got: x.packetsReceived ?? 0 }))
+      if (x.type === 'candidate-pair' && x.nominated && x.currentRoundTripTime !== undefined) rtt = x.currentRoundTripTime * 1000
+    })
     i.still = bytes > i.bytes ? 0 : i.still + 1
     i.bytes = bytes
     if (inbound.get(s) !== i) continue
+    holdForwarded(i, rtt, heard)
     if (!i.ok && frames > 0) {
       i.ok = true
       log(`${who(s)}'s screen arrives through ${who(i.via)}`)
@@ -397,6 +402,23 @@ async function checkIn() {
       notify()
     } else if ((i.ok && i.still * SAMPLE_EVERY >= 15000) || (!i.ok && Date.now() - i.at > 20000)) closeIn(s)
   }
+}
+
+// The forwarded copy waits for resent pieces like a direct screen (videoHold): resends come from the forwarder, so it
+// goes by that connection's round trip and the video's own loss, as it has no voice to measure by.
+function holdForwarded(i: In, rtt: number | undefined, heard: { lost: number; got: number }) {
+  const was = i.heard
+  i.heard = heard
+  if (rtt === undefined) return
+  const dLost = heard.lost - (was?.lost ?? 0)
+  const dGot = heard.got - (was?.got ?? 0)
+  i.seen = remember(i.seen, { rtt, inLoss: was && dLost >= 0 && dGot >= 0 && dLost + dGot > 0 ? dLost / (dLost + dGot) : 0 })
+  const now = Date.now()
+  if (i.seen.some(lossy)) i.lostAt = now
+  const r = i.pc.getReceivers().find((x) => x.track.kind === 'video') as (RTCRtpReceiver & { jitterBufferTarget?: number | null }) | undefined
+  if (!r || !('jitterBufferTarget' in r)) return
+  const hold = videoHold(i.seen, r.jitterBufferTarget ?? null, now - (i.lostAt ?? -Infinity), true)
+  if (r.jitterBufferTarget !== hold) log(`holding ${hold ?? 0} ms of the screen through ${who(i.via)}`), (r.jitterBufferTarget = hold)
 }
 
 // Forwarding signals for the window: answers to us as streamer, offers to us as viewer, and their candidates
