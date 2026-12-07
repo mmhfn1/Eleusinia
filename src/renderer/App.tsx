@@ -1154,7 +1154,7 @@ function Menu({ st, people, close, go, report }: { st: State; people: People; cl
   const [update, setUpdate] = useState('')
   const [copied, setCopied] = useState(false)
   const places = [
-    ...Object.values(st.groups).map((g) => ({ id: g.id, label: groupName(g), sub: `${g.members.length} members`, k: null as Key | null, g })),
+    ...Object.values(st.groups).map((g) => ({ id: g.id, label: groupName(g), sub: g.members.length === 1 ? '1 member' : `${g.members.length} members`, k: null as Key | null, g })),
     ...Object.keys(st.friends)
       .filter((k) => st.friends[k] === 'friend')
       .map((k) => ({ id: dmId(st.me, k), label: people.name(k), sub: people.prof(k).handle, k, g: null as Group | null })),

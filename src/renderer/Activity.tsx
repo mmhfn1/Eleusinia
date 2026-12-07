@@ -30,7 +30,7 @@ const ago = (at: number) => {
   if (s < 90) return 'just now'
   if (s < 3600) return `${Math.round(s / 60)} min ago`
   if (s < 86400) return `${Math.round(s / 3600)} h ago`
-  if (s < 30 * 86400) return `${Math.round(s / 86400)} days ago`
+  if (s < 30 * 86400) return Math.round(s / 86400) === 1 ? '1 day ago' : `${Math.round(s / 86400)} days ago`
   return new Date(at).toLocaleDateString()
 }
 const hours = (min: number) => (min < 60 ? `${min} min` : `${Math.round(min / 60).toLocaleString()} h`)
