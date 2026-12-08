@@ -312,6 +312,14 @@ aside {
 aside.members {
   border-left: var(--line-w) solid var(--line);
 }
+/* Chromium's own hr has auto side margins, which shrink it to a dot in a flex column */
+aside.members > hr {
+  flex: none;
+  width: 100%;
+  margin: 0;
+  border: 0;
+  border-top: var(--line-w) solid var(--line);
+}
 .splitter {
   position: relative;
   z-index: 2;
