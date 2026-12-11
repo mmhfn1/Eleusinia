@@ -363,7 +363,7 @@ function Home({ st, people, run, open, ring, showModal }: { st: State; people: P
           <span className="row-title">{name(k)}</span>
           <span className="row-sub">{sub(k)}</span>
         </span>
-        {call.active.get(dmId(st.me, k))?.size ? (
+        {call.conv !== dmId(st.me, k) && call.active.get(dmId(st.me, k))?.size ? (
           <span className="call-chip">
             <Icon name="phone" size={14} /> Calling
           </span>
