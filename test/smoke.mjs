@@ -1999,7 +1999,7 @@ try {
   console.error('FAIL', e.message)
   const all = [['A', a], ['B', b], ['C', c], ...(largeMode ? [['D', dee], ['E', eve]] : [])]
   for (const [n, p] of all) console.error(n, (await p.ev(`document.body.innerText`).catch(String)).replace(/\n+/g, ' | '))
-  for (const [n, p] of all) console.error(n, 'DIAG', JSON.stringify(await p.ev(`api.diagnostics().then((d) => d.events.filter((e) => e.area === 'network' || e.area === 'call').map((e) => e.area[0] + ' ' + e.text).slice(-40))`).catch(String)))
+  for (const [n, p] of all) console.error(n, 'DIAG', JSON.stringify(await p.ev(`api.diagnostics().then((d) => d.events.filter((e) => e.area === 'network' || e.area === 'call').map((e) => new Date(e.at).toISOString().slice(14,23) + ' ' + e.area[0] + ' ' + e.text).slice(-40))`).catch(String)))
 } finally {
   writeAudit(process.env.ELEUSINIA_SMOKE_AUDIT_NAME || 'before')
   children.forEach((ch) => ch.kill())

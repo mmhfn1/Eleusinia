@@ -149,3 +149,17 @@ test("the large smoke's call: viewers joining one by one give Bob two and Dee, f
   expect([from(t, 2), from(t, 3), from(t, 4)]).toEqual([k(1), k(1), k(3)])
   expect(t.forwarders.sort()).toEqual([k(1), k(3)])
 })
+
+test('a viewer whose spare upload arrives late still takes the one direct copy and forwards it', () => {
+  // Upload 9000: 6300 usable, one direct copy. The first plan knew no spare, so the lower key took the copy and the
+  // other went over; once the other's spare is known, it carries the copy and the first moves onto it.
+  const up = { uploadKbps: 9000 }
+  const first = forward(input([mate(1, { spareKbps: 0 }), mate(2, { spareKbps: 0 })], up))
+  expect(from(first, 1)).toBe('streamer')
+  expect(first.seats[k(2)].over).toBe(true)
+  const t = reforward(first, input([mate(1, { spareKbps: 0 }), mate(2)], up), [])
+  expect(t.forwarders).toEqual([k(2)])
+  expect(from(t, 2)).toBe('streamer')
+  expect(from(t, 1)).toBe(k(2))
+  expect(spent(t, 'streamer')).toBeLessThanOrEqual(6300)
+})

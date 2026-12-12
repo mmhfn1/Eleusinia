@@ -13,9 +13,9 @@ import { MemberRow, Server, Speaking, channelOf, newId } from './Server'
 import { ProfileBanner, ProfilePop } from './Profile'
 import { type Modal, NOBODY, type People, type Run, api, card, groupName, labelOf } from './common'
 import { REACH_WORDS, callWords, forwardingWords, reachOf, routeWords } from '../shared/reach'
-import { ContextMenu, type Item, Rail, otherIn, railDms, useMenus } from './Rail'
+import { ContextMenu, type Item, Rail, railDms, useMenus } from './Rail'
 import { Splash, StillConnecting } from './Splash'
-import { ActivityNotices, DmList, observe as observeFeed } from './Lists'
+import { ActivityNotices, DmList, callName, observe as observeFeed, voiceWords } from './Lists'
 import { PersonPanel, PlayDays, RecentlyPlayed, ShowcaseView } from './Person'
 import { TOGETHER_TICK, tick as tickTogether } from './together'
 
@@ -181,7 +181,8 @@ function App({ loaded }: { loaded: () => void }) {
   const callAway = call.conv && call.conv !== open ? call.conv : null
   // Direct calls ringing for us, shown wherever we are (the open conversation shows its own); joining one opens it.
   const incoming = call.ringingCalls().filter((c) => c !== open && st.friends[other(c)] === 'friend' && !st.settings.ignored?.includes(other(c)))
-  const callName = callAway && convName(callAway)
+  // "In a call in Raid", but "with Ann" for a direct call
+  const callLabel = callAway && `${st.groups[callAway] || st.servers[callAway.split('.')[0]] ? 'in' : 'with'} ${convName(callAway)}`
   // The voice bar names a channel call "Raid · Ashen Vanguard"
   const callWhere = (c: string) => {
     const s = serverOf(c)
@@ -190,7 +191,7 @@ function App({ loaded }: { loaded: () => void }) {
   }
   return (
     <>
-    <TitleBar place={place} call={callAway ? { name: callName!, back: () => go(callAway) } : undefined} nav={{ step: stepTrail, find: () => setModal({ kind: 'menu' }) }} />
+    <TitleBar place={place} call={callAway ? { name: callLabel!, back: () => go(callAway) } : undefined} nav={{ step: stepTrail, find: () => setModal({ kind: 'menu' }) }} />
     <div className="app">
       <Rail st={st} people={people} open={open} go={go} show={setModal} run={run} />
       {sv ? (
@@ -306,7 +307,7 @@ function TitleBar({ place, call: live, nav }: { place: string; call?: { name: st
       {live && (
         <button className="titlebar-call" onClick={live.back} title="Back to your call">
           <span className="titlebar-live" aria-hidden="true" />
-          In a call in {live.name}
+          In a call {live.name}
         </button>
       )}
       {nav && (
@@ -346,19 +347,12 @@ function Home({ st, people, run, open, ring, showModal }: { st: State; people: P
   const { prof, name, user, isOnline, show } = people
   const byStatus = (s: string) => Object.keys(st.friends).filter((k) => st.friends[k] === s)
   const friends = byStatus('friend').sort((a, b) => name(a).localeCompare(name(b)))
-  // Where a live call is, in words: a group, a server's voice channel, or a direct call
-  const callName = (c: string) => {
-    if (st.groups[c]) return groupName(st.groups[c])
-    const sv = st.servers[c.split('.')[0]]
-    if (sv) return `${sv.channels.find((x) => `${sv.id}.${x.id}` === c)?.name ?? 'Voice'}, ${sv.name}`
-    return name(otherIn(c, st.me))
-  }
   const callOf = (k: Key) => [...call.active].find(([, ks]) => ks.has(k))?.[0]
   const sub = (k: Key) => {
     const r = reachOf(st, k)
     if (st.activity[k]?.game) return <ActivityLine a={st.activity[k]} />
     const c = callOf(k)
-    if (c) return <span className="voice-line">In voice: {callName(c)}</span>
+    if (c) return <span className="voice-line">{voiceWords(st, name, c)}</span>
     return r === 'connecting' || r === 'unreachable' ? REACH_WORDS[r] : isOnline(k) ? 'Online' : <span className="handle">{prof(k).handle}</span>
   }
   const friend = (k: Key) => (
@@ -369,7 +363,7 @@ function Home({ st, people, run, open, ring, showModal }: { st: State; people: P
           <span className="row-title">{name(k)}</span>
           <span className="row-sub">{sub(k)}</span>
         </span>
-        {call.active.get(dmId(st.me, k))?.size ? (
+        {call.conv !== dmId(st.me, k) && call.active.get(dmId(st.me, k))?.size ? (
           <span className="call-chip">
             <Icon name="phone" size={14} /> Calling
           </span>
@@ -414,7 +408,7 @@ function Home({ st, people, run, open, ring, showModal }: { st: State; people: P
         <header className="page-head">
           <h1>Friends</h1>
           <span className="page-sub">
-            {online.length} of {friends.length} online{playing.length ? `, ${playing.length} in game` : ''}
+            {friends.length > 0 && `${online.length} of ${friends.length} online`}{playing.length ? `, ${playing.length} in game` : ''}
           </span>
           <button className="button primary page-action" onClick={() => searchRef.current?.querySelector('input')?.focus()}>
             <Icon name="userPlus" size={16} /> Add friend
@@ -524,7 +518,7 @@ function Home({ st, people, run, open, ring, showModal }: { st: State; people: P
                       ))}
                     </span>
                     <span className="row-text">
-                      <span className="row-title">{callName(c)}</span>
+                      <span className="row-title">{callName(st, name, c)}</span>
                       <span className="row-sub">{[...ks].map(name).join(', ')}</span>
                     </span>
                     <button className="button primary" onClick={() => ring(c)}>
@@ -535,24 +529,27 @@ function Home({ st, people, run, open, ring, showModal }: { st: State; people: P
               </div>
             </section>
           )}
-          <section className="online people-list" aria-label="Online friends">
-            <h2 className="shelf-title">
-              Online <span>{online.length}</span>
-            </h2>
-            {online.map(friend)}
-          </section>
-          <hr className="people-divider" />
-          <section className="offline people-list" aria-label="Offline friends">
-            <h2 className="shelf-title">
-              Offline <span>{offline.length}</span>
-            </h2>
-            {offline.map(friend)}
-          </section>
-          {!friends.length && (
+          {!friends.length ? (
             <div className="empty-state">
               <p className="empty-title">No friends yet</p>
               <p className="quiet">Search for someone's friend ID above. Your own ID is in the column on the left for them to find you.</p>
             </div>
+          ) : (
+            <>
+              <section className="online people-list" aria-label="Online friends">
+                <h2 className="shelf-title">
+                  Online <span>{online.length}</span>
+                </h2>
+                {online.map(friend)}
+              </section>
+              <hr className="people-divider" />
+              <section className="offline people-list" aria-label="Offline friends">
+                <h2 className="shelf-title">
+                  Offline <span>{offline.length}</span>
+                </h2>
+                {offline.map(friend)}
+              </section>
+            </>
           )}
         </div>
       </main>
@@ -1154,7 +1151,7 @@ function Menu({ st, people, close, go, report }: { st: State; people: People; cl
   const [update, setUpdate] = useState('')
   const [copied, setCopied] = useState(false)
   const places = [
-    ...Object.values(st.groups).map((g) => ({ id: g.id, label: groupName(g), sub: `${g.members.length} members`, k: null as Key | null, g })),
+    ...Object.values(st.groups).map((g) => ({ id: g.id, label: groupName(g), sub: g.members.length === 1 ? '1 member' : `${g.members.length} members`, k: null as Key | null, g })),
     ...Object.keys(st.friends)
       .filter((k) => st.friends[k] === 'friend')
       .map((k) => ({ id: dmId(st.me, k), label: people.name(k), sub: people.prof(k).handle, k, g: null as Group | null })),
@@ -1432,9 +1429,13 @@ function Conversation({ st, conv, people, run, go, show: showModal }: ConvProps)
         {!group && <h2 className="in-chat">In this chat</h2>}
         <h2>Online ({onlineMembers.length})</h2>
         <Speaking>{() => onlineMembers.map(member)}</Speaking>
-        <hr />
-        <h2>Offline ({offlineMembers.length})</h2>
-        <Speaking>{() => offlineMembers.map(member)}</Speaking>
+        {offlineMembers.length > 0 && (
+          <>
+            <hr />
+            <h2>Offline ({offlineMembers.length})</h2>
+            <Speaking>{() => offlineMembers.map(member)}</Speaking>
+          </>
+        )}
       </aside>
       {menus.node}
     </>

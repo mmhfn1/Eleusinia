@@ -46,6 +46,11 @@ export function callName(st: State, name: (k: Key) => string, c: string) {
   return name(otherIn(c, st.me))
 }
 
+// A friend's line while in a call: a direct one can only be ours, so "with you", not our friend's own name
+export function voiceWords(st: State, name: (k: Key) => string, c: string) {
+  return st.groups[c] || st.servers[c.split('.')[0]] ? `In voice: ${callName(st, name, c)}` : 'In a call with you'
+}
+
 // The notices, stacked above the user bar (and the call bar while in a call), newest at the bottom, at most three;
 // each fades out over NOTICE_MS. A click opens what it is about, as the list's rows did.
 export function ActivityNotices({ st, people, go }: { st: State; people: People; go: (c: string) => void }) {
@@ -99,7 +104,7 @@ export function DmList({ st, people, here, go, menu }: { st: State; people: Peop
   const sub = (k: Key) => {
     const c = [...call.active].find(([, ks]) => ks.has(k))?.[0]
     if (st.activity[k]?.game) return <ActivityLine a={st.activity[k]} />
-    if (c) return <span className="voice-line">In voice: {callName(st, name, c)}</span>
+    if (c) return <span className="voice-line">{voiceWords(st, name, c)}</span>
     return statusOf(prof(k))?.text ?? (isOnline(k) ? 'Online' : <span className="handle">{prof(k).handle}</span>)
   }
   return (

@@ -204,7 +204,7 @@ export function Chat({ st, conv, title, people, run, home, go, menu, stage, head
             <GroupEmblem g={group} size={32} />
             <div className="row-text">
               <h1>{title}</h1>
-              <span className="row-sub">{`${group.members.length} members · ${group.members.filter(isOnline).length} online`}</span>
+              <span className="row-sub">{`${group.members.length === 1 ? '1 member' : `${group.members.length} members`} · ${group.members.filter(isOnline).length} online`}</span>
             </div>
           </>
         ) : (
