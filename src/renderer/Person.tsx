@@ -3,7 +3,7 @@
 import { type KeyboardEvent, useEffect, useState } from 'react'
 import { inlineKind } from '../shared/media'
 import { type Key, type Msg, type State, statusOf } from '../shared/protocol'
-import { type Showcase, PLAY_DAYS, daysBack, playLevel, sharing } from '../shared/activity'
+import { type Showcase, PLAY_DAYS, daysAgo, daysBack, playLevel, sharing } from '../shared/activity'
 import { GameGlance } from './Activity'
 import { type People, api, groupName } from './common'
 import { ProfileBanner } from './Profile'
@@ -12,7 +12,7 @@ import { Avatar, VerifiedSeal, useAccent } from './ui'
 
 const hours = (ms: number) => (ms < 3_600_000 ? `${Math.max(1, Math.round(ms / 60000))} min` : `${(ms / 3_600_000).toFixed(ms < 36_000_000 ? 1 : 0)} h`)
 const when = (t: number) => {
-  const d = Math.floor((Date.now() - t) / 86_400_000)
+  const d = daysAgo(t)
   return d < 1 ? 'today' : d < 2 ? 'yesterday' : `${d} days ago`
 }
 
