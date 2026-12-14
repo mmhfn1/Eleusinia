@@ -245,7 +245,7 @@ export function RecentlyPlayed({ st, k }: { st: State; k: Key }) {
 }
 // Today, 21:10; Yesterday; then the date
 function whenPlayed(at: number, now = Date.now()) {
-  const days = Math.round((daysBack(now, 0) - daysBack(at, 0)) / 864e5)
+  const days = daysAgo(at, now)
   if (days <= 0) return `Today, ${new Date(at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}`
   if (days === 1) return 'Yesterday'
   return new Date(at).toLocaleDateString(undefined, { day: 'numeric', month: 'long' })
