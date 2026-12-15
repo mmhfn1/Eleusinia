@@ -1437,6 +1437,9 @@ try {
   const setKey = async (name, code) => {
     await a.ev(`${row(name)}.querySelector('button').click()`)
     await until(`${name}: waiting for keys`, () => a.ev(`${row(name)}.querySelector('kbd').textContent.startsWith('Press keys')`), 5)
+    // The row says so before the system-wide hook is listening: with nothing bound, Set starts it (uIOhook.start),
+    // and a key pressed while its thread comes up is lost. Pressed again it could not be: a bound key would act.
+    await sleep(500)
     await key(code, true)
     await key(code, false)
   }
