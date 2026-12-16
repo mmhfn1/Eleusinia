@@ -10,7 +10,11 @@ import { ProfileBanner } from './Profile'
 import { togetherWith } from './together'
 import { Avatar, VerifiedSeal, useAccent } from './ui'
 
-const hours = (ms: number) => (ms < 3_600_000 ? `${Math.max(1, Math.round(ms / 60000))} min` : `${(ms / 3_600_000).toFixed(ms < 36_000_000 ? 1 : 0)} h`)
+// Rounded before the unit is picked, so 59.7 minutes is 1 h, not 60 min; and 1 h, not 1.0 h
+const hours = (ms: number) => {
+  const min = Math.max(1, Math.round(ms / 60000))
+  return min < 60 ? `${min} min` : `${min < 600 ? Math.round(min / 6) / 10 : Math.round(min / 60)} h`
+}
 const when = (t: number) => {
   const d = daysAgo(t)
   return d < 1 ? 'today' : d < 2 ? 'yesterday' : `${d} days ago`
