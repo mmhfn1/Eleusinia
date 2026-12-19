@@ -9,10 +9,12 @@ import { Avatar, Dialog, Emblem, GroupEmblem, Icon, VerifiedSeal } from './ui'
 import { type People, type Run, api } from './common'
 import { GifPicker } from './Gifs'
 import { pendingWords, reachOf, routeWords } from '../shared/reach'
+import { daysAgo } from '../shared/activity'
 
 const sameDay = (a: number, b: number) => new Date(a).toDateString() === new Date(b).toDateString()
+// By calendar day: 24 h before just past midnight after the 23-hour spring day is the day before yesterday
 const dayLabel = (ts: number) =>
-  sameDay(ts, Date.now()) ? 'Today' : sameDay(ts, Date.now() - 864e5) ? 'Yesterday' : new Date(ts).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })
+  daysAgo(ts) === 0 ? 'Today' : daysAgo(ts) === 1 ? 'Yesterday' : new Date(ts).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })
 // A message from before times were checked could hold one no Date can show; toISOString would throw on it
 const iso = (ts: number) => (Number.isFinite(new Date(ts).getTime()) ? new Date(ts).toISOString() : undefined)
 const clock = (ts: number) => new Date(ts).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })

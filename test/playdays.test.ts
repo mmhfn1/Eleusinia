@@ -2,10 +2,18 @@
 // copy checked. The zone is set before any date is made, so the 25-hour day at the end of summer time is real here.
 process.env.TZ = 'Europe/Berlin'
 import { expect, test } from 'vitest'
-import { PLAY_DAYS, RECENT_GAMES, cleanActivity, cleanRecent, cleanWeek, dayKey, daysBack, noteRecent, playLevel, prunePlayed, recentFromPlayed, shareable, weekOf } from '../src/shared/activity'
+import { PLAY_DAYS, RECENT_GAMES, cleanActivity, cleanRecent, cleanWeek, dayKey, daysAgo, daysBack, noteRecent, playLevel, prunePlayed, recentFromPlayed, shareable, weekOf } from '../src/shared/activity'
 
 test('this file really runs in Berlin time', () => {
   expect(new Date(Date.UTC(2026, 6, 1, 12)).getHours()).toBe(14)
+})
+
+test('days ago count calendar days, not 24-hour blocks, also across the 25-hour day', () => {
+  const morning = new Date(2026, 6, 2, 8).getTime()
+  expect(daysAgo(new Date(2026, 6, 1, 23).getTime(), morning)).toBe(1)
+  expect(daysAgo(new Date(2026, 6, 2, 0, 30).getTime(), morning)).toBe(0)
+  expect(daysAgo(new Date(2026, 5, 30, 9).getTime(), morning)).toBe(2)
+  expect(daysAgo(new Date(2026, 9, 24, 23).getTime(), new Date(2026, 9, 26, 0, 30).getTime())).toBe(2)
 })
 
 test('days step by the calendar: across the 25-hour day no day is counted twice or skipped', () => {

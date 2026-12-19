@@ -244,7 +244,9 @@ const sendFiles = (mb, text) => `(async () => {
   const c = document.createElement('canvas')
   c.width = 64
   c.height = 48
-  c.getContext('2d').fillRect(0, 0, 64, 48)
+  const g = c.getContext('2d')
+  g.fillStyle = 'red'
+  g.fillRect(0, 0, 64, 48)
   const dt = new DataTransfer()
   dt.items.add(new File([await new Promise((r) => c.toBlob(r, 'image/png'))], 'red.png', { type: 'image/png' }))
   const b = new Uint8Array(${mb} * 2 ** 20)
@@ -1011,7 +1013,7 @@ try {
   // The picture opens to scale: a wide one (drawn here, 3000x400) fits the window without scrolling sideways
   await b.ev(`document.querySelector('.msg-image .image-button').click()`)
   await until('the picture opens in its viewer', () => b.ev(`!!document.querySelector('dialog.image-view[open] img')`), 5)
-  await b.ev(`(() => { const c = document.createElement('canvas'); c.width = 3000; c.height = 400; c.getContext('2d').fillRect(0, 0, 3000, 400); document.querySelector('dialog.image-view img').src = c.toDataURL() })()`)
+  await b.ev(`(() => { const c = document.createElement('canvas'); c.width = 3000; c.height = 400; const g = c.getContext('2d'); g.fillStyle = 'red'; g.fillRect(0, 0, 3000, 400); document.querySelector('dialog.image-view img').src = c.toDataURL() })()`)
   await until('a wide picture fits its viewer, with no sideways scrolling', () => b.ev(`(() => { const d = document.querySelector('dialog.image-view[open]'), i = d.querySelector('img'), body = d.querySelector('.dialog-body'); return i.complete && i.naturalWidth === 3000 && i.getBoundingClientRect().right <= d.getBoundingClientRect().right + 1 && d.scrollWidth <= d.clientWidth && body.scrollWidth <= body.clientWidth + 1 && d.getBoundingClientRect().width <= innerWidth })()`), 5)
   await b.shot('image-view')
   await b.ev(`document.querySelector('dialog.image-view[open] .dialog-close').click()`)
@@ -1435,6 +1437,9 @@ try {
   const setKey = async (name, code) => {
     await a.ev(`${row(name)}.querySelector('button').click()`)
     await until(`${name}: waiting for keys`, () => a.ev(`${row(name)}.querySelector('kbd').textContent.startsWith('Press keys')`), 5)
+    // The row says so before the system-wide hook is listening: with nothing bound, Set starts it (uIOhook.start),
+    // and a key pressed while its thread comes up is lost. Pressed again it could not be: a bound key would act.
+    await sleep(500)
     await key(code, true)
     await key(code, false)
   }

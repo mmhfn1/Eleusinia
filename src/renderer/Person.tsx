@@ -3,16 +3,20 @@
 import { type KeyboardEvent, useEffect, useState } from 'react'
 import { inlineKind } from '../shared/media'
 import { type Key, type Msg, type State, statusOf } from '../shared/protocol'
-import { type Showcase, PLAY_DAYS, daysBack, playLevel, sharing } from '../shared/activity'
+import { type Showcase, PLAY_DAYS, daysAgo, daysBack, playLevel, sharing } from '../shared/activity'
 import { GameGlance } from './Activity'
 import { type People, api, groupName } from './common'
 import { ProfileBanner } from './Profile'
 import { togetherWith } from './together'
 import { Avatar, VerifiedSeal, useAccent } from './ui'
 
-const hours = (ms: number) => (ms < 3_600_000 ? `${Math.max(1, Math.round(ms / 60000))} min` : `${(ms / 3_600_000).toFixed(ms < 36_000_000 ? 1 : 0)} h`)
+// Rounded before the unit is picked, so 59.7 minutes is 1 h, not 60 min; and 1 h, not 1.0 h
+const hours = (ms: number) => {
+  const min = Math.max(1, Math.round(ms / 60000))
+  return min < 60 ? `${min} min` : `${min < 600 ? Math.round(min / 6) / 10 : Math.round(min / 60)} h`
+}
 const when = (t: number) => {
-  const d = Math.floor((Date.now() - t) / 86_400_000)
+  const d = daysAgo(t)
   return d < 1 ? 'today' : d < 2 ? 'yesterday' : `${d} days ago`
 }
 
@@ -245,7 +249,7 @@ export function RecentlyPlayed({ st, k }: { st: State; k: Key }) {
 }
 // Today, 21:10; Yesterday; then the date
 function whenPlayed(at: number, now = Date.now()) {
-  const days = Math.round((daysBack(now, 0) - daysBack(at, 0)) / 864e5)
+  const days = daysAgo(at, now)
   if (days <= 0) return `Today, ${new Date(at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}`
   if (days === 1) return 'Yesterday'
   return new Date(at).toLocaleDateString(undefined, { day: 'numeric', month: 'long' })

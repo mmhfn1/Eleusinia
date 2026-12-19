@@ -100,6 +100,8 @@ export const daysBack = (now: number, d: number) => {
   const t = new Date(now)
   return new Date(t.getFullYear(), t.getMonth(), t.getDate() - d, 12).getTime()
 }
+// How many calendar days before `now`'s day `t` fell, in local time: 11 pm yesterday is 1 at 8 am, not 0
+export const daysAgo = (t: number, now = Date.now()) => Math.round((daysBack(now, 0) - daysBack(t, 0)) / 86_400_000)
 
 // Our own minutes per game per day (YYYY-MM-DD), as node.ts keeps them, turned into the week we share: the 3 games
 // played most each day, rounded to 5 minutes so the shared copy changes only every few minutes
