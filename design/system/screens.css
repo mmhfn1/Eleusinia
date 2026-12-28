@@ -333,3 +333,24 @@
 .gif-grid .star { position: absolute; top: var(--sp-1); right: var(--sp-1); }
 .main-head .hash { display: grid; place-items: center; color: var(--ink-3); }
 .main-head .hash svg { width: 20px; height: 20px; }
+
+/* Proposed: message edits, deletes and reactions. The hover tools float at the row's top right; reactions sit under the text. */
+.msg { position: relative; }
+.msg-tools { position: absolute; top: calc(-1 * var(--sp-4)); right: var(--sp-3); z-index: 5; display: flex; padding: var(--sp-1); }
+.msg-tools .del:hover, .msg-tools .del.is-hover { color: var(--danger); background: color-mix(in srgb, var(--danger) 12%, transparent); }
+.react-pick { position: absolute; top: 0; right: calc(100% + var(--sp-1)); display: flex; padding: var(--sp-1); }
+.react-pick button { width: var(--h-md); height: var(--h-sm); border: 0; border-radius: var(--r-1); background: transparent; font: 400 var(--s-15) / 1 var(--f-emoji); }
+.react-pick button:hover, .react-pick button.is-hover { background: var(--raised); }
+.reacts { grid-column: 2; display: flex; flex-wrap: wrap; gap: var(--sp-1); margin-top: var(--sp-1); }
+.react-wrap { position: relative; }
+.react { display: inline-flex; align-items: center; gap: var(--sp-1); height: var(--h-sm); padding: 0 var(--sp-2); border-radius: var(--r-round); border: var(--line-w) solid var(--line); background: var(--surface); color: var(--ink-2); font: var(--type-time); font-variant-numeric: tabular-nums; }
+.react .e { font: 400 var(--s-15) / 1 var(--f-emoji); }
+.react:hover, .react.is-hover { background: var(--raised); color: var(--ink); border-color: var(--line-strong); }
+.react.mine { border-color: var(--gold); background: var(--gold-soft); color: var(--gold); }
+.react-tip { bottom: calc(100% + 6px); left: 50%; transform: translateX(-50%); white-space: nowrap; }
+.react-tip b { font: 400 var(--s-20) / 1 var(--f-emoji); margin-bottom: var(--sp-1); }
+.edited { position: relative; font: var(--type-meta); color: var(--ink-3); }
+.edited-tip { left: calc(100% + var(--sp-2)); top: 50%; transform: translateY(-50%); white-space: nowrap; }
+.msg.editing { padding-top: var(--sp-1); }
+.msg-edit { grid-column: 2; display: grid; gap: var(--sp-1); }
+.msg-edit .input { width: 100%; resize: none; font: var(--type-body); }

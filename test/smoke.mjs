@@ -1001,6 +1001,49 @@ try {
   await until('B stacks the second message under the first (one name, one picture)', () =>
     b.ev(`[...document.querySelectorAll('.msg.continued')].some(p => p.textContent.includes('second line')) && document.querySelectorAll('.msg:not(.continued)').length === 1`))
 
+  console.log('--- Message edits, reactions and deletes')
+  const msgRow = (text) => `[...document.querySelectorAll('.msgs .msg')].find((x) => x.querySelector('.msg-text')?.textContent.includes('${text}'))`
+  const msgTool = (text, label) => `${msgRow(text)}.querySelector('.msg-tools [aria-label="${label}"]')`
+  // The pointer over the row shows its tools as a person would see them
+  const hover = async (p, text) => {
+    const at = await p.ev(`(() => { const r = ${msgRow(text)}.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 } })()`)
+    await p.cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', ...at })
+  }
+  await hover(a, 'second line')
+  await until("A's own message offers React, Edit and Delete", () => a.ev(`!!${msgTool('second line', 'React')} && !!${msgTool('second line', 'Edit')} && !!${msgTool('second line', 'Delete')} && getComputedStyle(${msgRow('second line')}.querySelector('.msg-tools')).opacity === '1'`), 5)
+  await a.shot('message-actions')
+  await a.ev(`${msgRow('second line')}.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 400, clientY: 300 }))`)
+  await until('right-clicking it opens React, Edit, Copy text and Delete', () => a.ev(`(() => { const t = [...document.querySelectorAll('.context-menu .context-item')].map((x) => x.textContent); return t[0]?.startsWith('React') && ['Edit', 'Copy text', 'Delete'].every((l) => t.includes(l)) })()`), 5)
+  await a.shot('message-menu')
+  await a.ev(`[...document.querySelectorAll('.context-menu .context-item')].find((x) => x.textContent === 'Edit').click()`)
+  await until('Edit opens the text in a box, focused, with the hint', () => a.ev(`(() => { const t = document.querySelector('.msg-edit textarea'); return !!t && document.activeElement === t && t.value === 'second line' && t.selectionStart === t.value.length && document.querySelector('.msg-edit .hint')?.textContent === 'Enter to save · Esc to cancel' })()`), 5)
+  await a.shot('message-edit')
+  await a.ev(`(() => { const t = document.querySelector('.msg-edit textarea'); t.value = 'second line, edited'; t.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })) })()`)
+  const editedShown = `(() => { const m = ${msgRow('second line, edited')}; return !!m && m.querySelector('.edited')?.textContent.startsWith('(edited)') && !document.querySelector('.msg-edit') })()`
+  await until('B shows the new text marked (edited)', () => b.ev(editedShown), 15)
+  if (!(await a.ev(editedShown))) throw new Error("A's own copy lacks the edit")
+  await hover(b, 'second line, edited')
+  if (await b.ev(`!!${msgTool('second line, edited', 'Edit')} || !!${msgTool('second line, edited', 'Delete')}`)) throw new Error("B is offered Edit or Delete on Ann's message")
+  await b.ev(`${msgTool('second line, edited', 'React')}.click()`)
+  await until('React opens the picker of eight', () => b.ev(`document.querySelectorAll('.react-pick button').length === 8`), 5)
+  await b.shot('message-react-picker')
+  await b.ev(`document.querySelector('.react-pick [aria-label="React 👍"]').click()`)
+  const chip = (p, pressed) => p.ev(`(() => { const c = ${msgRow('second line, edited')}?.querySelector('.react'); return !!c && c.textContent === '👍1' && c.getAttribute('aria-pressed') === '${pressed}' && !document.querySelector('.react-pick') })()`)
+  await until("A shows Bob's 👍 1, not hers", () => chip(a, false), 15)
+  await until('B shows it as his', () => chip(b, true))
+  await a.shot('message-reactions')
+  await b.ev(`${msgRow('second line, edited')}.querySelector('.react').click()`)
+  await until('B clicking his chip takes it off for A', () => a.ev(`!${msgRow('second line, edited')}.querySelector('.react')`), 15)
+  await a.ev(say('to be deleted'))
+  await until('B shows the message to delete', () => b.ev(shows('to be deleted')))
+  await hover(a, 'to be deleted')
+  await a.ev(`${msgTool('to be deleted', 'Delete')}.click()`)
+  await until('Delete asks first', () => a.ev(`!!document.querySelector('dialog[open][aria-label="Delete this message?"]')`), 5)
+  await new Promise((r) => setTimeout(r, 400)) // the dialog fades in
+  await a.shot('message-delete')
+  await a.ev(`[...document.querySelectorAll('dialog[open] button')].find((x) => x.textContent === 'Delete').click()`)
+  await until('the deleted message leaves B and A', async () => !(await b.ev(shows('to be deleted'))) && !(await a.ev(shows('to be deleted'))), 15)
+
   console.log('--- Sharing files')
   await a.ev(sendFiles(8, 'files here'))
   await until('B shows the pasted picture inline, re-encoded and fetched by itself', () => b.ev(`${shows('files here')} && ${pictureShown}`), 30)

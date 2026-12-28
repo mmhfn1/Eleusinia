@@ -273,6 +273,133 @@ button.member:hover .user {
   color: var(--ink);
 }
 
+/* Edits, deletes and reactions (design/system s=chat-edits): hover tools at the row's top right, reactions under it */
+.msg-tools {
+  position: absolute;
+  top: calc(-1 * var(--sp-4));
+  /* left of the seal, which keeps its place at the row's top right */
+  right: calc(var(--sp-3) + var(--h-sm) + var(--sp-1));
+  z-index: 5;
+  display: flex;
+  padding: var(--sp-1);
+  border-radius: var(--r-2);
+  background: var(--surface);
+  box-shadow: var(--shadow-float);
+  opacity: 0;
+  pointer-events: none;
+}
+.msg:hover .msg-tools,
+.msg-tools:focus-within,
+.msg-tools.open {
+  opacity: 1;
+  pointer-events: auto;
+}
+.msg-tools [aria-expanded='true'] {
+  background: var(--raised);
+  color: var(--ink);
+}
+.msg-tools .del:hover:not(:disabled) {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+}
+.react-pick {
+  position: absolute;
+  top: 0;
+  right: calc(100% + var(--sp-1));
+  display: flex;
+  padding: var(--sp-1);
+  border-radius: var(--r-2);
+  background: var(--surface);
+  box-shadow: var(--shadow-float);
+}
+.react-pick button {
+  width: var(--h-md);
+  height: var(--h-sm);
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-1);
+  background: transparent;
+  font: 400 var(--s-15) / 1 var(--f-emoji);
+}
+.react-pick button:hover,
+.react-pick button:focus-visible {
+  background: var(--raised);
+}
+.reacts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+  margin-top: var(--sp-1);
+}
+.react-wrap {
+  position: relative;
+}
+.react {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  height: var(--h-sm);
+  padding: 0 var(--sp-2);
+  border: var(--line-w) solid var(--line);
+  border-radius: var(--r-round);
+  background: var(--surface);
+  color: var(--ink-2);
+  font: var(--type-time);
+  font-variant-numeric: tabular-nums;
+}
+.react .e {
+  font: 400 var(--s-15) / 1 var(--f-emoji);
+}
+.react:hover {
+  border-color: var(--line-strong);
+  background: var(--raised);
+  color: var(--ink);
+}
+.react.mine {
+  border-color: var(--gold);
+  background: var(--gold-soft);
+  color: var(--gold);
+}
+.react-wrap .tip {
+  top: auto;
+  bottom: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  color: var(--ink);
+}
+.react-wrap .tip b {
+  margin-bottom: var(--sp-1);
+  font: 400 var(--s-20) / 1 var(--f-emoji);
+}
+.edited {
+  position: relative;
+  font: var(--type-meta);
+  color: var(--ink-3);
+}
+.edited .tip {
+  top: 50%;
+  left: calc(100% + var(--sp-2));
+  transform: translateY(-50%);
+  white-space: nowrap;
+  color: var(--ink);
+}
+.react-wrap:hover .tip,
+.react-wrap:focus-within .tip,
+.edited:hover .tip {
+  display: block;
+}
+.msg-edit {
+  display: grid;
+  gap: var(--sp-1);
+  padding-top: var(--sp-1);
+}
+.msg-edit textarea {
+  width: 100%;
+  resize: none;
+  font: var(--type-body);
+}
+
 /* Private: the chip in the head and why */
 .keep {
   position: relative;
