@@ -38,6 +38,7 @@
 - Messages reach people who were offline once you're both online. In groups, any member passes them on.
 - Files of any size: paste, drop or attach. Pictures show inline. Other files download on click, from anyone in the conversation who has them.
 - Link previews are made by the sender, so readers' apps fetch nothing.
+- Edit your own messages for 24 hours (marked "(edited)"), delete them, and react with emoji, from a message's hover buttons or right-click menu; Up arrow in an empty box edits your last message. On a server, members with Manage messages can delete messages of people ranked below them. A deleted message disappears for everyone whose app has updated, but a copy that already kept it may keep it.
 - Photos have their location and camera details stripped before sending.
 
 ### Voice calls
@@ -148,7 +149,7 @@ The smoke run has modes for relayed, strict-network and forwarded calls. They ar
 - **Friend IDs aren't unique.** Two people can hold the same `name#1234`. Search shows each one's Unique Key so you can pick the right one.
 - **Your name, about line and a picture thumbnail are public** to anyone who knows your friend ID.
 - **One device per identity**, desktop only.
-- **No message edits, deletes or reactions yet.**
+- **A delete cannot take a message back** from a copy that already kept it, and testers on an older version see edits, deletes and reactions as plain messages ("deleted a message", "reacted 👍") until they update.
 - **A file can only be fetched while someone who has it is online.**
 - **Groups hold up to 100 members** and have one owner, who can't hand ownership over yet.
 - **Forwarding covers screens only.** Cameras still go person to person.
@@ -159,5 +160,5 @@ The smoke run has modes for relayed, strict-network and forwarded calls. They ar
 ## Roadmap
 
 - **Servers:** encryption for limited channels next ([docs/roadmap-servers.md](docs/roadmap-servers.md)).
-- **Video:** forwarding tried across real networks, and cameras forwarded too ([docs/roadmap-video.md](docs/roadmap-video.md)).
+- **Video:** 1080p60 screen shares tried by testers in real games, and cameras forwarded too ([docs/roadmap-video.md](docs/roadmap-video.md)).
 - **Activity:** League of Legends, TFT, Rainbow Six Siege, and music from Spotify and others ([docs/roadmap-activity.md](docs/roadmap-activity.md)).

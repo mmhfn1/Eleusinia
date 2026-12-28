@@ -1,9 +1,12 @@
 # Eleusinia servers: Discord-style communities, peer to peer
 
-Status: phase 1 done: the signed log and its replay (`src/shared/server.ts`), storage and sync with text and voice
-channels on the node (`src/main/servers.ts`), invite links and joining (`src/shared/invite.ts`), and the screens
-(`src/renderer/Server.tsx`, `ServerSettings.tsx`, from the mockup in `design/mockups/`). Not yet: unread counts for
-channels, server mute, deafen and move, limited channels' encryption (phase 3).
+Status: phases 1 and 2 done: the signed log and its replay (`src/shared/server.ts`), storage and sync with text and
+voice channels on the node (`src/main/servers.ts`), invite links and joining (`src/shared/invite.ts`), the screens
+(`src/renderer/Server.tsx`, `ServerSettings.tsx`, from the mockup in `design/mockups/`), user limits, kick and ban,
+server mute, deafen, move and disconnect, and pokes. Of phase 4: nicknames, role colours, unread counts, per-channel
+mute and the audit log view. Not yet: limited channels' encryption (phase 3); mentions, pinned messages,
+slow mode, transferring ownership and a default channel (phase 4). Message edits, deletes and reactions are built for
+every conversation, with moderators deleting messages (Manage messages and a higher rank, `mayModerate`). Next: phase 3.
 
 ## Context
 
@@ -148,8 +151,8 @@ that wait on each other go highest rank first.
    transferring ownership, a default channel for new members.
 
 **Later, not in this scope:** threads, reactions, custom emoji, events, stage channels, AFK channels, bots and webhooks,
-server discovery. **Message edits** and **reactions** are missing in groups too; they fit the same log design and could
-come with phase 4.
+server discovery. **Message edits, deletes** and **reactions** are built once for every conversation as signed changes
+that point at a message (`src/shared/edits.ts`; only its author edits or deletes it, a moderator may delete it too).
 
 ## What a server without a server cannot do (said plainly in the UI and README)
 

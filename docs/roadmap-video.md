@@ -2,7 +2,7 @@
 
 Goals: peer-to-peer (no server), lightweight, secure, calls of up to 15 to 20 people, and **no fixed limit** on how many people share a screen or camera.
 
-**Status:** phases 1 to 3 (screen sharing, cameras and shared screen sound, in the mesh) are built. Phases 4 and 5 (peer forwarders with werift, frame encryption, the server forwarder) are built for screens, in testing; the details are in `design/plan-stream-forwarding.md`.
+**Status:** phases 1 to 3 (screen sharing, cameras and shared screen sound, in the mesh) are built. Phases 4 and 5 (peer forwarders with werift, frame encryption, the server forwarder) are built for screens and released to testers, and the server forwarder runs beside the relay. Screens up to 1080p60 reach viewers whole on every route in the smoke runs, with the graphics card's encoder on direct copies and a video hold against freezes on long lossy routes; what is left is testers' logs of real game shares; the details are in `design/plan-stream-forwarding.md`.
 
 ## Rules
 
@@ -45,7 +45,7 @@ A pure mesh therefore holds up to about 6 to 8 full-quality streams on ordinary 
    - **Encryption (phase 3 of the plan):** every frame of a forwarded stream is encrypted end to end (WebRTC encoded transforms, AES-GCM, `src/renderer/e2ee.ts`), with keys from the streamer over the encrypted chat link, rotated when a viewer leaves. Forwarders, call mates and the server alike, never decrypt: the VP8 header bytes they read stay in the clear. Direct copies stay DTLS-SRTP between the two people.
    - **Audio:** the screen's sound rides with the forwarded copy; voice stays in the mesh.
    - **Spike results (phase 0, one machine):** through one encoder, `L1T3` gave 59.5, 29.7 and 14.9 fps per layer; forwarding added about 1 ms of delay and cost about 2.6 % of one core per viewer at 8 Mbit/s. A call mate's forwarder serves at most 3 viewers (`maxViewers`), since a home line's spare upload carries about 3 copies at 1080p60.
-5. **The server as a forwarder. Built, not yet deployed.** The same forwarder runs headless beside the relay (`src/forwarder/main.ts`, `deploy/forwarder.service`), used last, only for viewers no call mate can carry. It serves only the viewers a streamer lists, handles only ciphertext, and has its limits (40 viewers a stream, 12 Mbit/s in, a monthly budget shared with the relay). `HOSTED_FORWARDERS` stays empty until one runs.
+5. **The server as a forwarder. Built and deployed.** The same forwarder runs headless beside the relay (`src/forwarder/main.ts`, `deploy/forwarder.service`), used last, only for viewers no call mate can carry. It serves only the viewers a streamer lists, handles only ciphertext, and has its limits (40 viewers a stream, 12 Mbit/s in, a monthly budget shared with the relay). Its key is in `HOSTED_FORWARDERS` (`src/shared/relays.ts`).
    - **Not yet:** cameras through forwarders (same machinery, after screens), voice through forwarders, a server fed by a call mate (a second level on the server), recording, several server regions.
 
 ## Security
