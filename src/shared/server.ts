@@ -163,6 +163,10 @@ export function permsOf(s: ServerState, key: Key, channelId?: string): Set<Perm>
   return out
 }
 export const can = (s: ServerState, key: Key, perm: Perm, channelId?: string) => permsOf(s, key, channelId).has(perm)
+// Who may delete someone else's message in a channel: manageMessages there and a higher highest role than the author,
+// the rank rule kicks use (an author who left ranks as @everyone; nobody outranks the owner)
+export const mayModerate = (s: ServerState, channelId: string, by: Key, author: Key) =>
+  by !== author && author !== s.owner && can(s, by, 'manageMessages', channelId) && highest(s, by) > highest(s, author)
 
 // Nobody hands out (or takes away) a permission they do not hold themselves; owner and administrators hold them all.
 const grants = (s: ServerState, a: Key, ps: Perm[]) => {

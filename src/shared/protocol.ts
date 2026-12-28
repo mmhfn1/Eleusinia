@@ -28,7 +28,11 @@ export type Group = {
 }
 // files: shared files, referenced by hash (shared/media.ts); text may then be empty.
 // link: a preview of a link in the text, signed apart (lsig) so copies from before previews still verify the message.
-export type Msg = { conv: string; author: Key; seq: number; ts: number; text: string; files?: FileRef[]; link?: LinkPreview; lsig?: string; sig: string }
+// x: a change to an earlier message in this conversation, signed apart (xsig) so older copies still verify the
+// message and show its text as a plain one (shared/edits.ts).
+export type Msg = { conv: string; author: Key; seq: number; ts: number; text: string; files?: FileRef[]; link?: LinkPreview; lsig?: string; x?: Change; xsig?: string; sig: string }
+// Edit: the new text is the change message's own text (and link). React: e, on=false removes. a and n: the target.
+export type Change = { k: 'edit' | 'del' | 'react'; a: Key; n: number; e?: string; on?: false }
 export type Have = Record<Key, number> // highest seq held, per author
 // handle: the unique-ish ID friends type, username#1234. avatar: small image data URL, or ''.
 // banner: what their banner shows: a weave from their key (shared/mark.ts), their picture softened (`fade`), or a picture
@@ -201,6 +205,8 @@ export type Wire =
 export type Event =
   | { type: 'state'; state: State }
   | { type: 'msg'; m: Msg }
+  // An edit, delete or reaction was logged (sent or received): m is the target as now shown, null once deleted or absent
+  | { type: 'changed'; conv: string; a: Key; n: number; m: import('./edits').Shown | null }
   | { type: 'acked'; conv: string; seq: number }
   | { type: 'call'; from: Key; conv: string; data: any }
   | { type: 'fwd'; from: Key; data: import('./fwdproto').Fwd } // forwarding signals for the window: streamer or viewer
