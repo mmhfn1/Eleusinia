@@ -14,6 +14,7 @@ import {
   type Settings,
   type State,
   type Wire,
+  type Change,
   MAX_TEXT,
   cleanProfile,
   dmId,
@@ -34,6 +35,7 @@ import DHT from 'hyperdht'
 import { idSeed, readClaims, signClaim, withClaim, writeClaims } from '../shared/idcard'
 import { type FileRef, validFiles } from '../shared/media'
 import { cleanLink } from '../shared/links'
+import { EDIT_WINDOW, type Shown, fold, foldOne, isChange, isEmoji, signChange } from '../shared/edits'
 import { num } from '../shared/clean'
 import { type Area, type Pull, type Report, PULL_EVERY, cleanReport, pullFor, pullsIn } from '../shared/reports'
 import { EDIT_AHEAD_MS, groupIdOf, heldFrom, mergeGroup, missing, ownerOf, signAdd, signEdit, signLeft, signMsg, profileVersion, signRemoved, validGroup, verifyAdd, verifyMsg, withLink } from '../shared/sync'
@@ -60,6 +62,7 @@ type Saved = {
   recent?: Recent // the last games we played, newest first (Recently played on the full card)
   unread?: Record<string, number> // per conversation: messages from others and missed calls since it was last read
   lastAt?: Record<string, number> // per conversation: when its newest message arrived here
+  modDel?: Record<string, string[]> // per server channel: moderators' deletes (`author:seq`) judged allowed when they arrived
   blocked?: Record<Key, number> // people we blocked, and when: no friend requests, no links, their messages uncounted
   joinedAt?: Record<string, number> // per group: when it reached us; history written before that is not unread
   profileV?: Record<Key, string> // the profile version (profileVersion) we hold of each person, from a greeting or their card
@@ -303,7 +306,9 @@ export function createNode({ dir, keyPair, emit, dht, redialMs = 15000, noDirect
   // Message logs live on disk. Only the few most recently used conversations stay in memory, so long histories
   // cost nothing while unused; what each author has sent so far (`have`) is tiny and always kept.
   const logs = new Map<string, Msg[]>() // least recently used first
-  const sorted = new Map<string, Msg[]>() // a cached log in time order, for history; dropped when a message is added
+  // The log as shown (edits applied, deleted ones left out) in time order, for history; dropped when a message is added.
+  // The fold runs over the whole in-memory log, so a change applies to a target older than the page shown.
+  const sorted = new Map<string, Shown[]>()
   const haves = new Map<string, Have>()
   const logFile = (conv: string) => join(dir, 'msgs', conv + '.jsonl')
   // Callers must pass a conv that members() accepted: it becomes a file name.
@@ -366,17 +371,60 @@ export function createNode({ dir, keyPair, emit, dht, redialMs = 15000, noDirect
   }
   // History written before a group reached us, or before we joined a server, is not unread
   const since = (conv: string) => s.joinedAt?.[conv] ?? ((servers.isChannel(conv) && servers.state(conv.split('.')[0])?.members[me]?.joinedAt) || 0)
+  // Who besides the author may delete a message: in a server channel a moderator (servers.ts mayModerate), else nobody
+  // A moderator's delete counts if it was allowed when it arrived (append), so a later demotion cannot bring the message back
+  const mayDel = (conv: string) => (servers.isChannel(conv) ? (d: Msg) => !!s.modDel?.[conv]?.includes(`${d.author}:${d.seq}`) : undefined)
+  const shownOf = (conv: string, a: Key, n: number) => foldOne(msgsOf(conv), a, n, mayDel(conv))
   function append(m: Msg, old = false) {
-    if (!old) s.lastAt = { ...s.lastAt, [m.conv]: Date.now() }
-    if (m.author !== me && !s.blocked?.[m.author] && m.ts > since(m.conv)) s.unread = { ...s.unread, [m.conv]: (s.unread?.[m.conv] ?? 0) + 1 }
+    // An edit, delete or reaction is not news: it moves nothing up the rail and counts as nothing unread
+    const change = isChange(m)
+    if (change && m.x!.k === 'del' && m.x!.a !== m.author && servers.mayModerate(m.conv, m.author, m.x!.a))
+      s.modDel = { ...s.modDel, [m.conv]: [...(s.modDel?.[m.conv] ?? []), `${m.author}:${m.seq}`] }
+    if (!old && !change) s.lastAt = { ...s.lastAt, [m.conv]: Date.now() }
+    if (!change && m.author !== me && !s.blocked?.[m.author] && m.ts > since(m.conv)) s.unread = { ...s.unread, [m.conv]: (s.unread?.[m.conv] ?? 0) + 1 }
     saveSoon()
     pushSoon()
     haveOf(m.conv)[m.author] = Math.max(haveOf(m.conv)[m.author] ?? 0, m.seq)
     logs.get(m.conv)?.push(m)
     sorted.delete(m.conv)
     appendFileSync(logFile(m.conv), JSON.stringify(m) + '\n')
-    emit({ type: 'msg', m })
-    if (m.files) files.note(m)
+    if (!change) {
+      // Shown as folded: its edit or reactions may have come first, and one whose delete came first (a moderator's, or
+      // history paged in later) is neither shown nor makes its files servable
+      const shown = shownOf(m.conv, m.author, m.seq)
+      if (shown?.deleted) return
+      emit({ type: 'msg', m: shown ?? m })
+      if (m.files) files.note(m)
+      return
+    }
+    const { a, n } = m.x!
+    const t = shownOf(m.conv, a, n)
+    emit({ type: 'changed', conv: m.conv, a, n, m: t && !t.deleted ? t : null })
+    if (m.x!.k !== 'del' || !t?.deleted) return
+    // Its files stop being served here, unless another message still shown in this conversation carries them too
+    const base = msgsOf(m.conv).find((x) => x.author === a && x.seq === n && !isChange(x))
+    if (!base?.files) return
+    const used = new Set(fold(msgsOf(m.conv), mayDel(m.conv)).flatMap((x) => (x.deleted ? [] : (x.files ?? []).map((f) => f.h))))
+    files.forgetIn(m.conv, base.files.map((f) => f.h).filter((h) => !used.has(h)))
+  }
+
+  // Numbers, signs, logs and sends one message of ours (send and the changes); works with nobody online. x: a change
+  // to an earlier message, signed apart (shared/edits.ts).
+  function post(conv: string, text: string, refs?: FileRef[], link?: unknown, x?: Change) {
+    // A friend confirmed more of ours than the log holds: it was lost. Carry on after those, or the next message
+    // would take a number they already have and be dropped.
+    const have = haveOf(conv)
+    if ((have[me] ?? 0) < (s.acked[conv] ?? 0)) {
+      have[me] = s.acked[conv]
+      appendFileSync(logFile(conv), JSON.stringify({ skip: { [me]: have[me] } }) + '\n')
+    }
+    const base = { conv, author: me, seq: (have[me] ?? 0) + 1, ts: Date.now(), text }
+    const signed = signMsg(refs ? { ...base, files: refs } : base, keyPair.secretKey)
+    const preview = link === undefined ? null : cleanLink(link, text)
+    const linked = preview ? withLink(signed, preview, keyPair.secretKey) : signed
+    const m = x ? signChange(linked, x, keyPair.secretKey) : linked
+    append(m)
+    for (const k of members(conv)) if (k !== me) net.send(k, { t: 'msg', m }), used.set(k, Date.now()), need(k)
   }
 
   // Reports for the developers wait here, on disk, until their inbox confirms it holds them.
@@ -624,7 +672,8 @@ export function createNode({ dir, keyPair, emit, dht, redialMs = 15000, noDirect
       // A channel message from someone who may no longer write there (it may have been written just before they lost
       // the right) is not kept, but stepped over as a skip line: refusing it would leave their later messages waiting
       // behind a gap that never fills.
-      if (!servers.maySend(m.conv, m.author)) {
+      // A moderator's delete still counts where they may not write (servers.ts mayModerate)
+      if (!servers.maySend(m.conv, m.author) && !(m.x?.k === 'del' && servers.mayModerate(m.conv, m.author, m.x.a))) {
         if (m.seq === next && verifyMsg(m)) appendFileSync(logFile(m.conv), JSON.stringify({ skip: { [m.author]: m.seq } }) + '\n'), (haveOf(m.conv)[m.author] = m.seq), sendHave(key, m.conv, true)
         return
       }
@@ -1373,6 +1422,7 @@ export function createNode({ dir, keyPair, emit, dht, redialMs = 15000, noDirect
     few,
     order: (server, kind, by, channel) => emit({ type: 'voiceOrder', server, kind, by, ...(channel && { channel }) }),
     changed(convs) {
+      for (const c of sorted.keys()) if (servers.isChannel(c)) sorted.delete(c) // roles decide who may delete there
       for (const conv of convs) for (const k of members(conv)) if (k !== me && net.linked(k)) sendHave(k, conv)
       for (const j of pending.values()) if (servers.members(j.link.server).includes(me)) net.announce(serverTopic(j.link.server)), j.done()
       pushSoon()
@@ -1943,33 +1993,49 @@ export function createNode({ dir, keyPair, emit, dht, redialMs = 15000, noDirect
       const all = msgsOf(conv)
       const n = Math.max(1, Number(limit) || 1)
       const earlier = Object.keys(tailOf(conv)).length > 0 // older history on other members' computers, by request
-      if (all.length <= n) return { msgs: all, acked: s.acked[conv] ?? 0, total: all.length, earlier }
-      // Sorted once per change, not on every look (opening the chat, loading earlier messages)
-      let byTime = sorted.get(conv)
-      if (!byTime) sorted.set(conv, (byTime = [...all].sort((a, b) => a.ts - b.ts)))
-      return { msgs: byTime.slice(-n), acked: s.acked[conv] ?? 0, total: all.length, earlier }
+      // Folded and sorted once per change, not on every look (opening the chat, loading earlier messages)
+      let shown = sorted.get(conv)
+      if (!shown) sorted.set(conv, (shown = fold(all, mayDel(conv)).filter((m) => !m.deleted).sort((a, b) => a.ts - b.ts)))
+      return { msgs: shown.slice(-n), acked: s.acked[conv] ?? 0, total: shown.length, earlier }
     },
     // Works with nobody online: the message is logged now and synced whenever a member connects.
     // refs: files added with addFile or addBytes first, so we can hand them to whoever asks.
     // link: a preview of a link in the text (main's previewLink), signed with the message.
     send(conv: string, text: string, refs?: FileRef[], link?: unknown) {
-      const ms = members(conv)
       const withFiles = refs !== undefined && refs.length > 0
       if (withFiles && (!validFiles(refs) || refs.some((f) => files.status(f.h).state !== 'done'))) throw new Error('Cannot send those files')
-      if (!ms.length || !servers.maySend(conv, me) || typeof text !== 'string' || (!text && !withFiles) || text.length > MAX_TEXT) throw new Error('Cannot send that')
-      // A friend confirmed more of ours than the log holds: it was lost. Carry on after those, or the next message
-      // would take a number they already have and be dropped.
-      const have = haveOf(conv)
-      if ((have[me] ?? 0) < (s.acked[conv] ?? 0)) {
-        have[me] = s.acked[conv]
-        appendFileSync(logFile(conv), JSON.stringify({ skip: { [me]: have[me] } }) + '\n')
-      }
-      const base = { conv, author: me, seq: (have[me] ?? 0) + 1, ts: Date.now(), text }
-      const signed = signMsg(withFiles ? { ...base, files: refs.map(({ h, n, s, t, th }) => ({ h, n, s, t, ...(th && { th }) })) } : base, keyPair.secretKey)
-      const preview = link === undefined ? null : cleanLink(link, text)
-      const m = preview ? withLink(signed, preview, keyPair.secretKey) : signed
-      append(m)
-      for (const k of ms) if (k !== me) net.send(k, { t: 'msg', m }), used.set(k, Date.now()), need(k)
+      if (!members(conv).length || !servers.maySend(conv, me) || typeof text !== 'string' || (!text && !withFiles) || text.length > MAX_TEXT) throw new Error('Cannot send that')
+      post(conv, text, withFiles ? refs.map(({ h, n, s, t, th }) => ({ h, n, s, t, ...(th && { th }) })) : undefined, link)
+    },
+    // Edits, deletes and reactions (shared/edits.ts): each is our next message carrying the change, with short words
+    // in its text for copies from before them. Arguments come from the page: all checked here.
+    // Our own message n, within EDIT_WINDOW of writing it; link as in send.
+    editMessage(conv: string, n: number, text: string, link?: unknown) {
+      const t = members(conv).length && servers.maySend(conv, me) && Number.isSafeInteger(n) ? shownOf(conv, me, n) : null
+      if (!t || t.deleted || Date.now() - t.ts > EDIT_WINDOW) throw new Error('Cannot edit that message')
+      if (typeof text !== 'string' || !text || text.length > MAX_TEXT) throw new Error('Cannot send that')
+      if (text === t.text) return false
+      post(conv, text, undefined, link, { k: 'edit', a: me, n })
+      return true
+    },
+    // Our own message, or in a server channel someone's we may moderate
+    deleteMessage(conv: string, a: Key, n: number) {
+      const t = members(conv).length && isKey(a) && Number.isSafeInteger(n) ? shownOf(conv, a, n) : null
+      const mod = servers.isChannel(conv) && servers.mayModerate(conv, me, a)
+      if (!t || t.deleted || !(mod || (a === me && servers.maySend(conv, me)))) throw new Error('Cannot delete that message')
+      post(conv, 'deleted a message', undefined, undefined, { k: 'del', a, n })
+      return true
+    },
+    // on false takes our reaction off; false when there is nothing to change
+    react(conv: string, a: Key, n: number, emoji: string, on: boolean) {
+      const t = members(conv).length && servers.maySend(conv, me) && isKey(a) && Number.isSafeInteger(n) ? shownOf(conv, a, n) : null
+      if (!t || t.deleted || !isEmoji(emoji) || typeof on !== 'boolean') throw new Error('Cannot react to that')
+      const rs = t.reactions ?? {}
+      if (!!rs[emoji]?.includes(me) === on) return false
+      // The caps fold applies (10 of ours on a message, 20 different emoji on it): past them a reaction would not show
+      if (on && (Object.values(rs).filter((ks) => ks.includes(me)).length >= 10 || (!rs[emoji] && Object.keys(rs).length >= 20))) throw new Error('Too many reactions on that message')
+      post(conv, on ? `reacted ${emoji}` : `removed ${emoji}`, undefined, undefined, { k: 'react', a, n, e: emoji, ...(!on && { on: false as const }) })
+      return true
     },
     // Servers (servers.ts): ours, a new one, and any change to one as a signed op (shared/server.ts kinds and bodies).
     // A channel's messages (text or voice) go through send and history with `${serverId}.${channelId}` as the conversation.

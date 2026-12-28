@@ -301,6 +301,17 @@ export function createFiles({ dir, me, send, linked, relayed, backlog, members, 
     }
     save()
   }
+  // A deleted message's files (node.ts passes only hashes no other shown message there uses): no longer served in that
+  // conversation, and forgotten like forgetConv's once nothing else holds them
+  function forgetIn(conv: string, hs: string[]) {
+    for (const h of hs) {
+      const e = entries[h]
+      if (!e) continue
+      e.convs = e.convs.filter((c) => c !== conv)
+      if (!e.convs.length && !e.mine && !e.open) drop(h)
+    }
+    if (hs.length) save()
+  }
   // Downloaded pictures past the limit, oldest first. Never what we sent.
   function trim(limitBytes = (limitMB() ?? DEFAULT_CACHE_MB) * 2 ** 20) {
     const cached = Object.entries(entries).filter(([, e]) => e.cache && !e.mine && e.path)
@@ -343,6 +354,7 @@ export function createFiles({ dir, me, send, linked, relayed, backlog, members, 
     opened,
     closed,
     forgetConv,
+    forgetIn,
     trim,
     cacheBytes,
     clearCache: () => trim(0),
