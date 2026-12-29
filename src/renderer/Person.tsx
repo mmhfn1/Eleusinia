@@ -205,7 +205,10 @@ function SharedMedia({ st, conv }: { st: State; conv: string }) {
   const [msgs, setMsgs] = useState<Msg[]>([])
   const at = st.chats[conv]?.at
   useEffect(() => {
-    api.call('history', conv, 300).then((h: { msgs: Msg[] }) => setMsgs(h.msgs))
+    const load = () => api.call('history', conv, 300).then((h: { msgs: Msg[] }) => setMsgs(h.msgs))
+    load()
+    // A deleted message's pictures leave too
+    return api.on((e) => e.type === 'changed' && e.conv === conv && !e.m && load())
   }, [conv, at])
   const pics = msgs
     .flatMap((m) => m.files ?? [])

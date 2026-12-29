@@ -5,8 +5,11 @@ import { type LinkPreview, firstLink, splitLinks } from '../shared/links'
 import { type FileRef, MAX_FILES, inlineKind, sizeLabel } from '../shared/media'
 import { type FileState, type Key, type Msg, type Profile, type State, MAX_TEXT, stack } from '../shared/protocol'
 import * as call from './call'
-import { Avatar, Dialog, Emblem, GroupEmblem, Icon, VerifiedSeal } from './ui'
+import { Avatar, Dialog, Emblem, GroupEmblem, Icon, VerifiedSeal, copyText } from './ui'
 import { type People, type Run, api } from './common'
+import { EDIT_WINDOW, type Shown } from '../shared/edits'
+import { ContextMenu, type Item } from './Rail'
+import { below } from './Server'
 import { GifPicker } from './Gifs'
 import { pendingWords, reachOf, routeWords } from '../shared/reach'
 import { daysAgo } from '../shared/activity'
@@ -18,6 +21,10 @@ const dayLabel = (ts: number) =>
 // A message from before times were checked could hold one no Date can show; toISOString would throw on it
 const iso = (ts: number) => (Number.isFinite(new Date(ts).getTime()) ? new Date(ts).toISOString() : undefined)
 const clock = (ts: number) => new Date(ts).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
+const QUICK = ['👍', '❤️', '😂', '😮', '😢', '🔥', '🎉', '👀']
+const idOf = (m: Msg) => `${m.author}:${m.seq}`
+// What a message row can ask of the chat; one stable object, so rows stay memoized
+type Act = { react: (m: Shown, e: string) => void; edit: (m: Shown | null) => void; save: (m: Shown, text: string) => void; del: (m: Shown, now: boolean) => void; menu: (m: Shown, e: MouseEvent<HTMLElement>) => void }
 
 // head and about: a server channel's own header (name and topic) and empty-chat line, in place of a group's or person's;
 // go: opens a server joined from an invite card; menu: the header's right-click menu
@@ -29,7 +36,13 @@ const PAGE = 200
 export function Chat({ st, conv, title, people, run, home, go, menu, stage, head, about }: ChatProps) {
   const [leaving, setLeaving] = useState(false)
   const [removing, setRemoving] = useState<Key | null>(null)
-  const [msgs, setMsgs] = useState<Msg[]>([])
+  const [msgs, setMsgs] = useState<Shown[]>([])
+  const msgsNow = useRef(msgs)
+  msgsNow.current = msgs
+  const [editing, setEditing] = useState('') // idOf the message being edited in place
+  const [menuAt, setMenuAt] = useState<{ x: number; y: number; m: Shown } | null>(null)
+  const [reactFold, setReactFold] = useState(false)
+  const [deleting, setDeleting] = useState<Shown | null>(null)
   const [acked, setAcked] = useState(0)
   const [loaded, setLoaded] = useState(false)
   const [total, setTotal] = useState(0)
@@ -83,6 +96,12 @@ export function Chat({ st, conv, title, people, run, home, go, menu, stage, head
       if (e.type === 'msg' && e.m.conv === conv) {
         setMsgs((m) => [...m, e.m].slice(-(limit + PAGE))) // a chat left open in a busy group keeps a bounded window
         setTotal((t) => t + 1)
+      }
+      if (e.type === 'changed' && e.conv === conv) {
+        const same = (m: Msg) => m.author === e.a && m.seq === e.n
+        const to = e.m
+        if (!to && msgsNow.current.some(same)) setTotal((t) => t - 1)
+        setMsgs((ms) => (to ? ms.map((m) => (same(m) ? to : m)) : ms.filter((m) => !same(m))))
       }
       if (e.type === 'acked' && e.conv === conv) setAcked(e.seq)
       if (e.type === 'file') setFiles((f) => ({ ...f, [e.file.h]: e.file }))
@@ -141,6 +160,51 @@ export function Chat({ st, conv, title, people, run, home, go, menu, stage, head
   // Why our messages still wait, in a DM: they are offline, or online and we are still linking (or could not yet)
   const reach = !group && st.friends[other] ? reachOf(st, other) : 'offline'
   const waitingWords = pendingWords(reach)
+  // On a server channel, moderators (Manage messages there, and ranked above the author) may delete others' messages
+  const [srv, ch] = conv.split('.')
+  const sv = ch ? st.servers[srv] : undefined
+  const moderate = !!sv?.mine.channels[ch]?.includes('manageMessages')
+  const mayEdit = (m: Shown) => m.author === st.me && !!m.text && Date.now() - m.ts < EDIT_WINDOW
+  const mayDel = (m: Shown) => m.author === st.me || (moderate && below(sv!, st.me, m.author))
+  const react = (m: Shown, e: string) => run(api.call('react', conv, m.author, m.seq, e, !m.reactions?.[e]?.includes(st.me)))
+  const remove = (m: Shown) => run(api.call('deleteMessage', conv, m.author, m.seq))
+  const latest = useRef<Act>(null!)
+  latest.current = {
+    react,
+    edit: (m) => (setEditing(m ? idOf(m) : ''), m || box.current?.focus()),
+    save(m, text) {
+      setEditing('')
+      box.current?.focus()
+      // shortcut: an edit keeps the preview of a link it still starts with and makes none for a new link; fetch one
+      // (as useLinkDraft does) if edits that add links turn out common
+      const keep = m.link && firstLink(text) === m.link.u ? m.link : undefined
+      if (text.trim() && text !== m.text) run(api.call('editMessage', conv, m.seq, text, keep))
+    },
+    del: (m, now) => (now ? remove(m) : setDeleting(m)),
+    menu(m, e) {
+      e.preventDefault()
+      const r = e.currentTarget.getBoundingClientRect()
+      setReactFold(false)
+      // A keyboard's menu key gives no pointer position: open by the message instead
+      setMenuAt(e.clientX || e.clientY ? { x: e.clientX, y: e.clientY, m } : { x: r.left + 60, y: r.top + 24, m })
+    },
+  }
+  const [act] = useState<Act>(() => ({
+    react: (m, e) => latest.current.react(m, e),
+    edit: (m) => latest.current.edit(m),
+    save: (m, t) => latest.current.save(m, t),
+    del: (m, now) => latest.current.del(m, now),
+    menu: (m, e) => latest.current.menu(m, e),
+  }))
+  const menuFor = (m: Shown): Item[][] => [
+    [
+      { label: `React ${reactFold ? '▾' : '▸'}`, act: () => setReactFold(!reactFold), sub: true },
+      ...(reactFold ? QUICK.map((e) => ({ label: e, act: () => react(m, e), sub: false })) : []),
+      ...(mayEdit(m) ? [{ label: 'Edit', act: () => setEditing(idOf(m)) }] : []),
+      ...(m.text ? [{ label: 'Copy text', act: () => copyText(m.text) }] : []),
+    ],
+    mayDel(m) ? [{ label: 'Delete', danger: true, act: () => setDeleting(m) }] : [],
+  ]
 
   function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
@@ -162,6 +226,11 @@ export function Chat({ st, conv, title, people, run, home, go, menu, stage, head
     link.watch(el.value)
   }
   function keys(e: KeyboardEvent<HTMLTextAreaElement>) {
+    // Up in an empty message box edits our last message, as in most chat apps
+    if (e.key === 'ArrowUp' && !e.currentTarget.value && !attached.length) {
+      const last = [...sorted].reverse().find(mayEdit)
+      if (last) return e.preventDefault(), setEditing(idOf(last))
+    }
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault()
       e.currentTarget.form?.requestSubmit()
@@ -170,7 +239,8 @@ export function Chat({ st, conv, title, people, run, home, go, menu, stage, head
 
   // Consecutive messages by the same author within five minutes share one header (see stack), never across days.
   const rows: ReactNode[] = []
-  stack(msgs).forEach(({ m, first }, i, all) => {
+  stack(msgs).forEach(({ m: msg, first }, i, all) => {
+    const m = msg as Shown
     const prev = all[i - 1]?.m
     const newDay = !prev || !sameDay(prev.ts, m.ts)
     if (newDay) rows.push(<DayRule key={'d' + m.ts} ts={m.ts} />)
@@ -191,6 +261,12 @@ export function Chat({ st, conv, title, people, run, home, go, menu, stage, head
         name={name(m.author)}
         verified={!!st.settings.verified?.includes(m.author)}
         files={m.files?.map((f) => files[f.h]) ?? []}
+        canEdit={mayEdit(m)}
+        canDel={mayDel(m)}
+        editing={editing === idOf(m)}
+        me={st.me}
+        who={name}
+        act={act}
         show={show}
         view={setViewing}
         go={go}
@@ -289,6 +365,21 @@ export function Chat({ st, conv, title, people, run, home, go, menu, stage, head
         </Dialog>
       )}
 
+      {menuAt && <ContextMenu x={menuAt.x} y={menuAt.y} sections={menuFor(menuAt.m)} close={() => setMenuAt(null)} />}
+      {deleting && (
+        <Dialog label="Delete this message?" close={() => setDeleting(null)}>
+          <h1>Delete this message?</h1>
+          <p>It disappears for everyone whose app has updated. Copies that already have it may keep it.</p>
+          <div className="form-actions">
+            <button className="button" onClick={() => setDeleting(null)}>
+              Cancel
+            </button>
+            <button className="button danger" onClick={() => (remove(deleting), setDeleting(null))}>
+              Delete
+            </button>
+          </div>
+        </Dialog>
+      )}
       {viewing && (
         <Dialog label={viewing.n} close={() => setViewing(null)} className="image-view">
           <img src={`eleusinia-file://${viewing.h}`} alt={viewing.n} />
@@ -395,7 +486,7 @@ export function Chat({ st, conv, title, people, run, home, go, menu, stage, head
 // One shared file in a message. Pictures show inline (a tiny preview until they arrive); videos and sounds play
 // inline once downloaded; anything else is a card to download and then find in its folder.
 type RowProps = {
-  m: Msg
+  m: Shown
   verified: boolean // their key compared in person: a seal beside the name
   continued: boolean
   mine: boolean
@@ -408,16 +499,26 @@ type RowProps = {
   show: People['show']
   view: (f: FileRef) => void
   go: (c: string) => void
+  canEdit: boolean
+  canDel: boolean
+  editing: boolean
+  me: Key
+  who: (k: Key) => string // reactors' names
+  act: Act
 }
 // One message. Kept from redrawing unless it changed: every state push (someone coming online) would otherwise redraw
-// the whole history. show and view are left out of the comparison: they only open things and never change what shows.
+// the whole history. show, view and act are left out of the comparison: they only open things and never change what
+// shows; who too, so a reactor's new nickname shows once the message next changes.
 const MsgRow = memo(
-  function MsgRow({ m, continued, mine, pending, waiting, delivered, p, name, verified, files, show, view, go }: RowProps) {
+  function MsgRow({ m, continued, mine, pending, waiting, delivered, p, name, verified, files, show, view, go, canEdit, canDel, editing, me, who, act }: RowProps) {
     // An invite link shows as its card instead of its text
     const invites = m.text ? findInvites(m.text) : []
     const text = invites.reduce((t, l) => t.split(l).join(''), m.text ?? '').trim()
     return (
-      <div className={`msg ${mine ? 'mine' : ''} ${continued ? 'continued' : ''}`}>
+      <div
+        className={`msg ${mine ? 'mine' : ''} ${continued ? 'continued' : ''} ${editing ? 'editing' : ''}`}
+        onContextMenu={(e) => !(e.target as HTMLElement).closest('textarea, video, audio') && act.menu(m, e)}
+      >
         <div className="msg-gutter">{continued ? <time className="msg-hover-time">{clock(m.ts)}</time> : <Avatar k={m.author} p={p} size={36} />}</div>
         <div className="msg-main">
           {!continued && (
@@ -431,10 +532,25 @@ const MsgRow = memo(
               </time>
             </div>
           )}
-          {text && (
-            <p className="msg-text">
-              <MsgText text={text} />
-            </p>
+          {editing ? (
+            <EditBox m={m} act={act} />
+          ) : (
+            text && (
+              <p className="msg-text">
+                <MsgText text={text} />
+                {m.edited && (
+                  <>
+                    {' '}
+                    <span className="edited">
+                      (edited)
+                      <span className="tip" role="tooltip">
+                        Edited {new Date(m.edited).toLocaleString()}
+                      </span>
+                    </span>
+                  </>
+                )}
+              </p>
+            )
           )}
           {invites.map((l) => (
             <InviteCard key={l} link={l} go={go} />
@@ -447,6 +563,7 @@ const MsgRow = memo(
               ))}
             </div>
           )}
+          {m.reactions && <Reactions m={m} me={me} who={who} act={act} />}
           {pending && (
             <span className="msg-status pending" title="Not delivered yet. It will be sent automatically when they are online.">
               <Icon name="clock" size={12} /> {waiting}
@@ -458,7 +575,8 @@ const MsgRow = memo(
             </span>
           )}
         </div>
-        <Seal name={name} />
+        {!editing && <Tools m={m} canEdit={canEdit} canDel={canDel} act={act} />}
+        {!editing && <Seal name={name} />}
       </div>
     )
   },
@@ -471,11 +589,107 @@ const MsgRow = memo(
     a.delivered === b.delivered &&
     a.name === b.name &&
     a.verified === b.verified &&
+    a.canEdit === b.canEdit &&
+    a.canDel === b.canDel &&
+    a.editing === b.editing &&
     a.p.name === b.p.name &&
     a.p.avatar === b.p.avatar &&
     a.files.length === b.files.length &&
     a.files.every((f, i) => f === b.files[i]),
 )
+
+// A row's hover tools: React (opening the quick picker), and Edit and Delete where allowed. Shift+click on Delete
+// skips asking.
+function Tools({ m, canEdit, canDel, act }: { m: Shown; canEdit: boolean; canDel: boolean; act: Act }) {
+  const [pick, setPick] = useState(false)
+  const ref = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!pick) return
+    ref.current?.querySelector<HTMLElement>('.react-pick button')?.focus()
+    const away = (e: PointerEvent) => !ref.current?.contains(e.target as Node) && setPick(false)
+    document.addEventListener('pointerdown', away, true)
+    return () => document.removeEventListener('pointerdown', away, true)
+  }, [pick])
+  const close = () => (setPick(false), ref.current?.querySelector<HTMLElement>('[aria-label="React"]')?.focus())
+  return (
+    <div ref={ref} className={`msg-tools ${pick ? 'open' : ''}`} role="toolbar" aria-label="Message actions" onKeyDown={(e) => pick && e.key === 'Escape' && (e.stopPropagation(), close())}>
+      {pick && (
+        <div className="react-pick" role="menu" aria-label="React">
+          {QUICK.map((e) => (
+            <button key={e} role="menuitem" aria-label={`React ${e}`} title={`React ${e}`} onClick={() => (close(), act.react(m, e))}>
+              {e}
+            </button>
+          ))}
+        </div>
+      )}
+      <button className="icon-button small" aria-label="React" title="React" aria-expanded={pick} onClick={() => setPick(!pick)}>
+        <Icon name="smile" size={16} />
+      </button>
+      {canEdit && (
+        <button className="icon-button small" aria-label="Edit" title="Edit" onClick={() => act.edit(m)}>
+          <Icon name="pencil" size={16} />
+        </button>
+      )}
+      {canDel && (
+        <button className="icon-button small del" aria-label="Delete" title="Delete (Shift+click deletes without asking)" onClick={(e) => act.del(m, e.shiftKey)}>
+          <Icon name="trash" size={16} />
+        </button>
+      )}
+    </div>
+  )
+}
+
+// Reactions under a message: emoji and count, ours in gold; a click puts ours on or takes it off.
+function Reactions({ m, me, who, act }: { m: Shown; me: Key; who: (k: Key) => string; act: Act }) {
+  return (
+    <div className="reacts">
+      {Object.entries(m.reactions!).map(([e, ks]) => {
+        const ours = ks.includes(me)
+        const names = ks.map((k) => (k === me ? 'You' : who(k))).join(', ')
+        return (
+          <span key={e} className="react-wrap">
+            <button className={`react ${ours ? 'mine' : ''}`} aria-pressed={ours} aria-label={`${e} ${ks.length}, ${names}`} onClick={() => act.react(m, e)}>
+              <span className="e">{e}</span>
+              {ks.length}
+            </button>
+            <span className="tip" aria-hidden="true">
+              <b>{e}</b>
+              {names}
+            </span>
+          </span>
+        )
+      })}
+    </div>
+  )
+}
+
+// Our message's text in a box: Enter saves, Shift+Enter is a new line, Escape (or nothing changed) cancels.
+function EditBox({ m, act }: { m: Shown; act: Act }) {
+  const ref = useRef<HTMLTextAreaElement>(null)
+  const fit = () => {
+    const el = ref.current!
+    el.style.height = 'auto'
+    el.style.height = Math.min(el.scrollHeight, 200) + 'px'
+  }
+  useLayoutEffect(fit, [])
+  // After layout effects: a context menu closing in the same render hands focus back first, then this takes it
+  useEffect(() => {
+    const el = ref.current!
+    el.focus()
+    el.setSelectionRange(el.value.length, el.value.length)
+  }, [])
+  const keys = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    // Escape while an input method is composing closes its candidates, not the edit
+    if (e.key === 'Escape' && !e.nativeEvent.isComposing) return e.preventDefault(), e.stopPropagation(), act.edit(null)
+    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) e.preventDefault(), act.save(m, e.currentTarget.value)
+  }
+  return (
+    <div className="msg-edit">
+      <textarea ref={ref} rows={1} defaultValue={m.text} maxLength={MAX_TEXT} aria-label="Edit message" onInput={fit} onKeyDown={keys} />
+      <span className="hint">Enter to save · Esc to cancel</span>
+    </div>
+  )
+}
 
 // Every message is signed by its author and checked before it shows (sync.ts verifyMsg): the seal says so when asked.
 function Seal({ name }: { name: string }) {

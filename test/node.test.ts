@@ -11,6 +11,7 @@ import { type RelayLimits, HOSTED_LIMITS, createNet, relayKeyPair, startBlindRel
 import { CALL_VERSION, type Event, type Group, type Msg, cleanProfile, dmId, isHandle, keyTail, mutedNow, normHandle, stack, versionOf } from '../src/shared/protocol'
 import { inviteKeyPair, joinProof, signOp } from '../src/shared/server'
 import { makeInvite, parseInvite } from '../src/shared/invite'
+import { EDIT_WINDOW, signChange } from '../src/shared/edits'
 import { heldFrom, mergeGroup, missing, noteNat, signAdd, signLeft, signMsg, signPresence, validGroup, verifyAdd, verifyMsg, verifyPresence, withNat } from '../src/shared/sync'
 
 test('a tampered or re-attributed message fails verification', () => {
@@ -2122,4 +2123,149 @@ test('a server forwarder: the streamer and its viewers dial it, it serves only l
   await until(() => calls.includes(`unstream ${a.key}`))
   await raw.destroy()
   await server.destroy()
+}, 120000)
+
+// Edits, deletes and reactions (shared/edits.ts): ordinary messages in the author's sequence carrying the change.
+const shown = (n: N, conv: string, text: string) => n.node.history(conv).msgs.find((m) => m.text === text)
+
+test('edits, deletes and reactions cross a DM, raise nothing unread, and what is not allowed is refused', async () => {
+  const a = start()
+  const got: Event[] = []
+  const b = start(undefined, undefined, { emit: (e) => got.push(e) })
+  await befriend(a, b)
+  const dm = dmId(a.key, b.key)
+  a.node.send(dm, 'helo')
+  a.node.send(dm, 'second')
+  await until(() => texts(b, dm).includes('second'))
+  b.node.markRead(dm)
+  const before = b.node.state().chats[dm]
+  expect(b.node.history(dm).total).toBe(2)
+
+  expect(a.node.editMessage(dm, 1, 'hello')).toBe(true)
+  await until(() => texts(b, dm).includes('hello'))
+  expect(shown(b, dm, 'hello')).toMatchObject({ seq: 1, edited: expect.any(Number) })
+  expect(got).toContainEqual({ type: 'changed', conv: dm, a: a.key, n: 1, m: expect.objectContaining({ text: 'hello', edited: expect.any(Number) }) })
+  expect(got.some((e) => e.type === 'msg' && e.m.x)).toBe(false) // a change is never a plain msg event
+  expect(a.node.editMessage(dm, 1, 'hello')).toBe(false) // nothing to change
+
+  expect(b.node.react(dm, a.key, 2, '👍', true)).toBe(true)
+  await until(() => shown(a, dm, 'second')?.reactions?.['👍']?.[0] === b.key)
+  expect(b.node.react(dm, a.key, 2, '👍', true)).toBe(false)
+  expect(b.node.react(dm, a.key, 2, '👍', false)).toBe(true)
+  await until(() => !!shown(a, dm, 'second') && !shown(a, dm, 'second')!.reactions)
+  expect(b.node.react(dm, a.key, 2, '👍', false)).toBe(false)
+
+  expect(a.node.deleteMessage(dm, a.key, 2)).toBe(true)
+  await until(() => !texts(b, dm).includes('second'))
+  expect(b.node.history(dm).total).toBe(1)
+  expect(got).toContainEqual({ type: 'changed', conv: dm, a: a.key, n: 2, m: null })
+  expect(b.node.state().chats[dm]).toEqual(before) // nothing unread, the DM not moved up
+
+  // Refused: someone else's message, a deleted one, a non-emoji, junk from the page
+  expect(() => b.node.editMessage(dm, 1, 'mine now')).toThrow() // Bob has no message 1: only our own can be edited
+  expect(() => b.node.deleteMessage(dm, a.key, 1)).toThrow()
+  expect(() => a.node.editMessage(dm, 2, 'back')).toThrow()
+  expect(() => a.node.react(dm, a.key, 2, '👍', true)).toThrow()
+  for (const e of ['ok', '👍👍', '', 5 as any]) expect(() => b.node.react(dm, a.key, 1, e, true)).toThrow()
+  expect(() => b.node.react(dm, 'nope', 1, '👍', true)).toThrow()
+  expect(() => a.node.editMessage(dm, 1, 'x'.repeat(5000))).toThrow()
+  expect(() => a.node.editMessage(dm, 1, '')).toThrow()
+}, 120000)
+
+// Nothing is passed on (forwardTo 0) and A and C never link: C gets A's changes only by asking after B's receipts.
+test('changes reach a group member by asking, and a reaction lands on a message older than the page shown', async () => {
+  const [ka, kc] = [DHT.keyPair(), DHT.keyPair()]
+  const hex = (k: typeof ka) => k.publicKey.toString('hex')
+  const a = start(undefined, ka, { forwardTo: 0, links: (k) => k !== hex(kc) })
+  const b = start(undefined, undefined, { forwardTo: 0 })
+  const c = start(undefined, kc, { forwardTo: 0, links: (k) => k !== hex(ka) })
+  await befriend(a, b)
+  await befriend(b, c)
+  const gid = a.node.createGroup('changes', [b.key])
+  await until(() => !!b.node.state().groups[gid])
+  b.node.addToGroup(gid, c.key)
+  await until(() => !!c.node.state().groups[gid] && a.node.state().groups[gid]?.members.includes(c.key))
+  for (let i = 1; i <= 8; i++) a.node.send(gid, 'm' + i)
+  await until(() => texts(c, gid).includes('m8'))
+  a.node.editMessage(gid, 8, 'm8 edited')
+  await until(() => texts(c, gid).includes('m8 edited'))
+  b.node.react(gid, a.key, 1, '🎉', true)
+  await until(() => !!shown(c, gid, 'm1')?.reactions)
+  expect(c.node.history(gid, 5).msgs.map((m) => m.text)).not.toContain('m1')
+  expect(shown(c, gid, 'm1')!.reactions).toEqual({ '🎉': [b.key] })
+  expect(c.node.state().online).not.toContain(a.key)
+}, 120000)
+
+test('the file of a deleted message is no longer served to anyone in that conversation', async () => {
+  const a = start()
+  let b = start()
+  await befriend(a, b)
+  const dm = dmId(a.key, b.key)
+  const f = a.node.addBytes('notes.bin', 'application/octet-stream', randomBytes(1000))
+  a.node.send(dm, 'notes', [f])
+  await until(() => texts(b, dm).includes('notes'))
+  // Bob's key, speaking raw, asks for the file before and after Ann deletes the message
+  await b.node.destroy()
+  const seen: string[] = []
+  const raw = createNet(b.keyPair, { open() {}, close() {}, msg: (_k, w: any) => w.h === f.h && seen.push(w.t) }, { bootstrap: testnet.bootstrap })
+  raw.dial(a.key)
+  await until(() => raw.linked(a.key))
+  raw.send(a.key, { t: 'get', h: f.h, off: 0 } as any)
+  await until(() => seen.includes('part'))
+  a.node.deleteMessage(dm, a.key, 1)
+  raw.send(a.key, { t: 'get', h: f.h, off: 0 } as any)
+  await until(() => seen.includes('nope'))
+  await raw.destroy()
+  b = restart(b)
+  await until(() => !texts(b, dm).includes('notes') && b.node.fileStatus([f.h])[0].state === 'none')
+}, 120000)
+
+test('a change of a kind from a newer copy shows as plain text and holds nothing up; an edit past 24 hours is refused', async () => {
+  let a = start()
+  const b = start()
+  await befriend(a, b)
+  const dm = dmId(a.key, b.key)
+  a.node.send(dm, 'one')
+  await until(() => texts(b, dm).includes('one'))
+  // What a newer copy of Ann wrote: a pin (a kind this copy does not know), then a message from over a day ago
+  await a.node.destroy()
+  const sk = a.keyPair.secretKey
+  const pin = signChange(signMsg({ conv: dm, author: a.key, seq: 2, ts: Date.now(), text: 'pinned a message' }, sk), { k: 'pin' as any, a: a.key, n: 1 }, sk)
+  const old = signMsg({ conv: dm, author: a.key, seq: 3, ts: Date.now() - EDIT_WINDOW - 60000, text: 'old' }, sk)
+  writeFileSync(join(a.dir, 'msgs', dm + '.jsonl'), [pin, old].map((m) => JSON.stringify(m) + '\n').join(''), { flag: 'a' })
+  a = restart(a)
+  a.node.send(dm, 'after')
+  await until(() => texts(b, dm).includes('after'))
+  expect(texts(b, dm)).toEqual(expect.arrayContaining(['one', 'pinned a message', 'old', 'after']))
+  expect(() => a.node.editMessage(dm, 3, 'too late')).toThrow()
+  expect(a.node.editMessage(dm, 1, 'uno')).toBe(true)
+  await until(() => texts(b, dm).includes('uno'))
+}, 120000)
+
+test('on a server, a member with manageMessages who outranks the author deletes their message, even where they may not write; others cannot', async () => {
+  const a = start()
+  const b = start()
+  const c = start()
+  const id = a.node.createServer('Mods')
+  const [mod, general] = [chan(), chan()]
+  a.node.serverAct(id, 'role.add', { id: mod, name: 'mod', perms: ['manageMessages'] })
+  a.node.serverAct(id, 'channel.add', { id: general, kind: 'text', name: 'general', overrides: { [mod]: { allow: [], deny: ['sendMessages'] } } })
+  const conv = `${id}.${general}`
+  await letIn(a, b, id)
+  await letIn(a, c, id)
+  a.node.serverAct(id, 'member.roles', { key: b.key, roles: [mod] })
+  await until(() => [b, c].every((n) => n.node.state().servers[id]?.members[b.key]?.roles.includes(mod)))
+  a.node.send(conv, 'from the owner')
+  c.node.send(conv, 'spam')
+  await until(() => [a, b].every((n) => texts(n, conv).includes('spam')) && texts(c, conv).includes('from the owner'))
+  expect(() => b.node.send(conv, 'hi')).toThrow() // the mod may not write here
+  expect(() => c.node.deleteMessage(conv, a.key, 1)).toThrow() // no permission
+  expect(() => b.node.deleteMessage(conv, a.key, 1)).toThrow() // nobody outranks the owner
+  expect(b.node.deleteMessage(conv, c.key, 1)).toBe(true)
+  await until(() => [a, b, c].every((n) => !texts(n, conv).includes('spam')))
+  expect(texts(c, conv)).toContain('from the owner')
+  // Taking the role away later does not bring the message back: the delete was judged when it arrived
+  a.node.serverAct(id, 'member.roles', { key: b.key, roles: [] })
+  await until(() => [a, c].every((n) => !n.node.state().servers[id]?.members[b.key]?.roles.includes(mod)))
+  expect([a, c].map((n) => texts(n, conv).includes('spam'))).toEqual([false, false])
 }, 120000)

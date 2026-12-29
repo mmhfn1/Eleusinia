@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import crypto from 'hypercore-crypto'
+import { validChange } from './edits'
 import { type LinkPreview, cleanLink, linkBody } from './links'
 import { filesBody, validFiles } from './media'
 import { type Add, type Group, type Have, type Key, type Msg, type Profile, MAX_TEXT, type Nat, isGroupId, isKey, isPicture } from './protocol'
@@ -82,7 +83,8 @@ export function verifyMsg(m: Msg): boolean {
     (m.files === undefined || validFiles(m.files)) &&
     (m.link === undefined || validLink(m)) &&
     isSig(m.sig) &&
-    crypto.verify(body(m), Buffer.from(m.sig, 'hex'), Buffer.from(m.author, 'hex'))
+    crypto.verify(body(m), Buffer.from(m.sig, 'hex'), Buffer.from(m.author, 'hex')) &&
+    validChange(m)
   )
 }
 

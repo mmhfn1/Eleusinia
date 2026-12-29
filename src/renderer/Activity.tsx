@@ -25,12 +25,16 @@ export const duration = (ms: number) => {
   const h = Math.floor(min / 60)
   return min % 60 ? `${h} h ${min % 60} min` : `${h} h`
 }
+// Each unit is rounded before it is picked, so 59.7 minutes reads 1 h ago, not 60 min ago, and 23.7 hours 1 day ago
 const ago = (at: number) => {
   const s = (Date.now() - at) / 1000
   if (s < 90) return 'just now'
-  if (s < 3600) return `${Math.round(s / 60)} min ago`
-  if (s < 86400) return `${Math.round(s / 3600)} h ago`
-  if (s < 30 * 86400) return Math.round(s / 86400) === 1 ? '1 day ago' : `${Math.round(s / 86400)} days ago`
+  const min = Math.round(s / 60)
+  if (min < 60) return `${min} min ago`
+  const h = Math.round(s / 3600)
+  if (h < 24) return `${h} h ago`
+  const days = Math.round(s / 86400)
+  if (days < 30) return days === 1 ? '1 day ago' : `${days} days ago`
   return new Date(at).toLocaleDateString()
 }
 const hours = (min: number) => (min < 60 ? `${min} min` : `${Math.round(min / 60).toLocaleString()} h`)

@@ -5,7 +5,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { type Have, type Key, type ServerView, type Wire, isGroupId, isKey } from '../shared/protocol'
-import { type Op, type ServerState, can, createServer, isCut, permsOf, replay, signOp, verifyOp } from '../shared/server'
+import { type Op, type ServerState, can, createServer, isCut, mayModerate, permsOf, replay, signOp, verifyOp } from '../shared/server'
 
 const PAGE = 200 // ops per catch-up round, like CATCHUP_PAGE for messages
 const BACKLOG = 1 << 20 // no new round while this much is still unsent on the link
@@ -229,6 +229,12 @@ export function createServers({ dir, keyPair, net, few, changed, order }: Opts) 
       const m = typeof conv === 'string' ? CONV.exec(conv) : null
       const s = m && logs.has(m[1]) ? stateOf(m[1]) : null
       return !m || (!!s && can(s, k, 'sendMessages', m[2]))
+    },
+    // Channels only: `by` may delete `author`'s messages there now (shared/server.ts mayModerate)
+    mayModerate(conv: unknown, by: Key, author: Key) {
+      const m = typeof conv === 'string' ? CONV.exec(conv) : null
+      const s = m && logs.has(m[1]) ? stateOf(m[1]) : null
+      return !!s && mayModerate(s, m![2], by, author)
     },
     // Channels `k` and we can both read, for greeting them with what we hold
     channelsWith: (k: Key) => ours().flatMap((s) => readable(s).filter((c) => can(s, k, 'viewChannel', c.split('.')[1]))),
